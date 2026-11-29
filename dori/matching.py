@@ -244,6 +244,29 @@ def identity_label(name, manufacturer):
     return name
 
 
+def strip_annotation(name):
+    """Drop trailing bracketed notes ("(Maker (Country), Maker ООО (Country))") that sites append to a title."""
+    name = name.strip()
+    while name.endswith(')'):
+        depth = 0
+        for start in range(len(name) - 1, -1, -1):
+            depth += (name[start] == ')') - (name[start] == '(')
+            if depth == 0:
+                break
+        if depth or start == 0 or not name[start - 1].isspace():
+            break
+        name = name[:start].rstrip()
+    return name
+
+
+def same_listing_page(listing_name, page_title):
+    """The opened page shows the listing it was linked from, give or take the maker note and site suffixes."""
+    a, b = norm(strip_annotation(listing_name)).split(), norm(strip_annotation(page_title)).split()
+    if len(a) > len(b):
+        a, b = b, a
+    return len(a) >= 2 and any(b[i:i + len(a)] == a for i in range(len(b) - len(a) + 1))
+
+
 def same_product_label(a, b):
     """Compare full product labels with normalized units and formatting."""
     left, right = attributes(a, strict=True), attributes(b, strict=True)

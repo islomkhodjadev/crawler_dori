@@ -14,7 +14,8 @@ from playwright.async_api import async_playwright
 from .challenge import settle, retry_after_seconds
 from .browser_config import launch_options
 from .logs import clip, get
-from .matching import exact_match, identity_label, related_names, reviewable_match, same_product_label
+from .matching import (exact_match, identity_label, related_names, reviewable_match, same_listing_page,
+                       same_product_label)
 from .page_state import classify_text, has_visible_price
 
 log = get('adapters')
@@ -157,6 +158,17 @@ def parse_oson_pharmacies(data, product_name, product_url):
     return offers
 
 
+def keep_sample(kind, text):
+    """Keep the latest pharmacy page of each kind on disk; its structure is what parsers are fixed against."""
+    try:
+        from pathlib import Path
+        folder = Path(os.getenv('DORI_DB', 'data/dori.sqlite3')).parent / 'debug'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f'{kind}.txt').write_text(text[:3_000_000], encoding='utf-8')
+    except OSError:
+        pass
+
+
 SITE_CHECKS = {'human_verification': 'Сайт просит подтвердить, что вы человек — откройте сайт в браузере агента и пройдите проверку',
                'access_blocked': 'Сайт закрыл доступ для браузера агента',
                'rate_limited': 'Сайт ограничил частоту запросов — повторите позже'}
@@ -225,12 +237,14 @@ async def ai_listing_prices(product, shortlist, details, judge, open_listing, ho
     picks = sorted((c for c in shortlist if (c.get('ai') or {}).get('label') in OPEN_LABELS and product_page(c)),
                    key=lambda c: (OPEN_LABELS.index(c['ai']['label']), -c['ai']['confidence']))
     limit = int(os.getenv('AI_OPEN_LISTINGS', '2') or 0)
-    opened, offers = {}, []
+    opened, offers, tried = {}, [], set()
     for listing in picks:
-        if len(opened) >= limit:
+        # Every attempt is a page load on the site, successful or not.
+        if len(tried) >= limit:
             break
-        if listing['url'] in opened:
+        if listing['url'] in tried:
             continue
+        tried.add(listing['url'])
         result = await open_listing(listing)
         log.info('collection stage=ai_open_listing source=%s product_id=%s label=%s pharmacy_offers=%d name=%r',
                  host, product.get('id'), listing['ai']['label'], len(result[0]) if result else 0, clip(listing['name'], 90))
@@ -279,11 +293,18 @@ async def agent_search_oson(agent_bus, product, use_ai=None, judge=None):
         page_title = received.get('product_name') or ''
         maker = listing.get('manufacturer')
         title_matches = same_product_label(identity_label(listing['name'], maker), identity_label(page_title, maker))
+        if not title_matches and listing.get('ai'):
+            # An AI-chosen card keeps its maker note inside the name; the page heading may not repeat it.
+            title_matches = same_listing_page(listing['name'], page_title)
         log.info('collection stage=product_page site=oson product_id=%s response=%s url_matches=%s title_present=%s title_matches=%s',
                  product.get('id'), bool(result), landed, bool(page_title), title_matches)
         if not (landed and title_matches):
+            if result:
+                log.info('collection stage=product_page_mismatch site=oson listing=%r page_title=%r landed=%r',
+                         clip(listing['name'], 140), clip(page_title, 140), clip(received.get('url') or '', 140))
             return None
         payload = received.get('data') or received.get('html') or ''
+        keep_sample('oson_pharmacy', payload)
         prices = parse_oson_pharmacies(payload, listing['name'], product_url)
         log.info('collection stage=pharmacy_parse site=oson product_id=%s format=%s payload_chars=%d offers=%d',
                  product.get('id'), 'pinia' if received.get('data') else 'html', len(payload), len(prices))
@@ -482,6 +503,7 @@ async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None):
             fetch_failed.append(product_url)
             return None
         html = result['html']
+        keep_sample('arzon_pharmacy', html)
         offers = parse_arzon_pharmacies(html, product_name, product_url)
         log.info('collection stage=pharmacy_parse site=arzon product_id=%s html_chars=%d offers=%d',
                  product.get('id'), len(html), len(offers))

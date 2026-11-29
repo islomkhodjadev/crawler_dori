@@ -27,3 +27,12 @@ def test_search_queries_drop_shelf_prefix_and_pack_count():
     assert search_queries(ASCORBIC, 'oson') == ['АСКОРБИНКА К-ТА', 'АСКОРБИНКА']
     assert search_queries(SYRINGE, 'arzon') == ['ШПРИЦ', 'ШПРИЦ 0,3МЛ']
     assert search_queries({'name': 'ВИТАМИН В12 500МКГ N10'}, 'arzon')[0] == 'ВИТАМИН В12'
+
+
+def test_opened_page_title_may_omit_the_maker_note():
+    from dori.matching import same_listing_page
+    card = 'L-Тироксин 50 таб. 50мкг №50 (Berlin-Chemie/Menarini (Германия), Berlin-Chemie AG (Германия))'
+    assert same_listing_page(card, 'L-Тироксин 50 таб. 50мкг №50')
+    assert same_listing_page(card, 'L-Тироксин 50 таб. 50мкг №50 цены в аптеках')
+    assert not same_listing_page(card, 'L-Тироксин 50 таб. 50мкг №100')
+    assert not same_listing_page(card, 'L-Тироксин 100 таб. 100мкг №50')
