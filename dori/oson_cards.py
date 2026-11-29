@@ -4,6 +4,25 @@ from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 
 
+def pharmacy_price_url(parent, price_nodes, page_url):
+    """Find the public pharmacy-price link within this single-product card."""
+    for card in (parent, *parent.parents):
+        if card.name in ('body', 'html', '[document]'):
+            break
+        if sum(card in price.parents for price in price_nodes) > 1:
+            break
+        urls = set()
+        for link in card.select('a[href]'):
+            url = urljoin(page_url, link['href'])
+            parsed = urlparse(url)
+            if (parsed.scheme == 'https' and parsed.netloc == 'osonapteka.uz'
+                    and re.fullmatch(r'/pos-product/[^/]+/?', parsed.path)):
+                urls.add(url)
+        if urls:
+            return next(iter(urls)) if len(urls) == 1 else None
+    return None
+
+
 def parse_oson_cards(html, page_url):
     from .adapters import now, price_value
     soup=BeautifulSoup(html,'html.parser')
@@ -50,7 +69,7 @@ def parse_oson_cards(html, page_url):
                 link=title if title.name=='a' else title.find_parent('a',href=True)
                 if not link:
                     link=next((a for a in parent.select('a[href]') if a.get_text(' ',strip=True).casefold()=='подробнее'),None)
-                url=urljoin(page_url,link.get('href')) if link else page_url
+                url=pharmacy_price_url(parent, price_nodes, page_url) or (urljoin(page_url,link.get('href')) if link else page_url)
                 if urlparse(url).hostname!='osonapteka.uz':
                     break
                 result.append(dict(site='oson',site_id='',name=name,manufacturer=manufacturer,

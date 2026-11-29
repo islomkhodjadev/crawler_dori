@@ -67,10 +67,11 @@ async def _fetch_oson_page(agent_bus, query):
     final_url = result.get('url', agent_url)
     offers = parse_oson_jsonld(html, final_url)
     structured = len(offers)
-    if not offers:
-        offers = parse_oson_cards(html, final_url)
+    cards = parse_oson_cards(html, final_url)
+    # Keep visible pharmacy links even when JSON-LD supplies instruction-page URLs.
+    offers.extend(cards)
     log.info('collection stage=search_parse site=oson query=%r html_chars=%d structured=%d cards=%d',
-             query, len(html), structured, 0 if structured else len(offers))
+             query, len(html), structured, len(cards))
     return offers, html, final_url
 
 
@@ -146,7 +147,10 @@ async def agent_search_oson(agent_bus, product, use_ai=None):
 
     async def pharmacy_prices(fetched_page):
         offers, _, _ = fetched_page
-        listing = exact_product_listing(product, offers, 'osonapteka.uz', ('/product/', '/products/', '/product-', '/ru/product/', '/uz/product/', '/medicine/'))
+        listing = exact_product_listing(product, offers, 'osonapteka.uz', ('/pos-product/',))
+        if not listing:
+            listing = exact_product_listing(product, offers, 'osonapteka.uz',
+                                            ('/product/', '/products/', '/product-', '/ru/product/', '/uz/product/', '/medicine/'))
         if not listing:
             return None
         product_url = listing['url']

@@ -6,7 +6,7 @@ from dori.adapters import agent_search_arzon, agent_search_oson, parse_arzon_pha
 from dori.matching import exact_match
 
 PRODUCT = {'name': 'Азитромицин 500 мг таб. №3', 'manufacturer': 'Example Pharma'}
-OSON_URL = 'https://osonapteka.uz/product/azithromycin'
+OSON_URL = 'https://osonapteka.uz/pos-product/azithromycin'
 
 
 @pytest.mark.parametrize('name,maker', [
