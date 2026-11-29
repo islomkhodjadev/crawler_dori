@@ -108,6 +108,7 @@ def test_ai_named_listing_is_opened_for_nearby_pharmacy_prices(tmp_path, monkeyp
 
     monkeypatch.setattr('dori.adapters._fetch_oson_page', search)
     monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    monkeypatch.setenv('OSON_OPEN_LISTINGS', '1')
     offers, details = asyncio.run(agent_search_oson(Agent(), product, use_ai=False, judge=judge))
     assert opened == [page] and details['ai_judged'] and len(offers) == 2
     mark_local_offers(offers, (41.3111, 69.2797), 3.0, 'Агент')

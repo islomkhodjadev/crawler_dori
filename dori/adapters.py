@@ -236,7 +236,7 @@ async def ai_listing_prices(product, shortlist, details, judge, open_listing, ho
         return url.scheme == 'https' and url.hostname == host and url.path.startswith(paths)
     picks = sorted((c for c in shortlist if (c.get('ai') or {}).get('label') in OPEN_LABELS and product_page(c)),
                    key=lambda c: (OPEN_LABELS.index(c['ai']['label']), -c['ai']['confidence']))
-    limit = int(os.getenv('AI_OPEN_LISTINGS', '2') or 0)
+    limit = int(os.getenv('AI_OPEN_LISTINGS', '2') or 0) if open_listing else 0
     opened, offers, tried = {}, [], set()
     for listing in picks:
         # Every attempt is a page load on the site, successful or not.
@@ -304,7 +304,6 @@ async def agent_search_oson(agent_bus, product, use_ai=None, judge=None):
                          clip(listing['name'], 140), clip(page_title, 140), clip(received.get('url') or '', 140))
             return None
         payload = received.get('data') or received.get('html') or ''
-        keep_sample('oson_pharmacy', payload)
         prices = parse_oson_pharmacies(payload, listing['name'], product_url)
         log.info('collection stage=pharmacy_parse site=oson product_id=%s format=%s payload_chars=%d offers=%d',
                  product.get('id'), 'pinia' if received.get('data') else 'html', len(payload), len(prices))
@@ -355,7 +354,10 @@ async def agent_search_oson(agent_bus, product, use_ai=None, judge=None):
     state = classify_text(BeautifulSoup(html, 'html.parser').get_text(' ', strip=True))
     log.info('Oson exact listing not verified product_id=%s page_state=%s', product.get('id'), state)
     shortlist, details = search_candidates_for_review(product, review_candidates, final_url)
-    return await ai_listing_prices(product, shortlist, details, judge, listing_prices,
+    # Oson's price page lists the five cheapest pharmacies in the country and names no product in its
+    # heading, so opening it yields nothing a branch can compare with until its "nearby" mode is driven.
+    opener = listing_prices if os.getenv('OSON_OPEN_LISTINGS') == '1' else None
+    return await ai_listing_prices(product, shortlist, details, judge, opener,
                                    'osonapteka.uz', ('/pos-product/', *product_pages))
 
 
@@ -503,8 +505,8 @@ async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None):
             fetch_failed.append(product_url)
             return None
         html = result['html']
-        keep_sample('arzon_pharmacy', html)
         offers = parse_arzon_pharmacies(html, product_name, product_url)
+        keep_sample('arzon_pharmacy' if offers else 'arzon_pharmacy_empty', html)
         log.info('collection stage=pharmacy_parse site=arzon product_id=%s html_chars=%d offers=%d',
                  product.get('id'), len(html), len(offers))
         log_html_evidence('arzon', 'pharmacy', html, offers)
