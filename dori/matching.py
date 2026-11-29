@@ -223,6 +223,39 @@ def exact_match(product, offer):
     return decision
 
 
+def reviewable_match(product, offer):
+    """Allow whole-name prefixes as review candidates, with explicit price approval."""
+    decision = exact_match(product, offer)
+    if offer.get('price_kind') == 'per_pharmacy' and not offer.get('identity_verified'):
+        return decision
+    if decision['status'] == 'accepted' and not offer.get('review_only'):
+        return decision
+    if any(reason in ('barcode differs', 'provided site identifier differs') for reason in decision['reasons']):
+        return decision
+    ours = attributes(product['name'])['brand']
+    theirs = attributes(offer['name'])['brand']
+    shorter, longer = sorted((ours, theirs), key=len)
+    if len(shorter) < 3 or (shorter != longer and not longer.startswith(shorter + ' ')):
+        return {**decision, 'status': 'rejected'}
+    reasons = decision['reasons'] if decision['status'] == 'rejected' else []
+    return {**decision, 'status': 'review', 'reasons': [
+        'Main name matches; verify product and package manually', *reasons,
+        *(['Search price is an advertised minimum'] if offer.get('review_only') else []),
+    ]}
+
+
+def stored_match_status(decision, offer, saved_status, reviewed_at):
+    if decision['status'] == 'rejected':
+        return None
+    if decision['status'] == 'review':
+        if reviewed_at and saved_status == 'rejected':
+            return 'rejected'
+        if reviewed_at and saved_status == 'accepted' and offer.get('partial_approved') is True:
+            return 'accepted'
+        return 'review'
+    return saved_status
+
+
 def search_term(product, site=None):
     if product.get('barcode'):
         return product['barcode']
@@ -322,6 +355,14 @@ def explain(product, offer, status, reasons, score, reviewed=False, current_stat
                 notes.append(f'У вас указан вариант «{only_ours}», на сайте такого обозначения нет — возможно, другой препарат.')
             else:
                 notes.append(f'На сайте указан вариант «{only_theirs}», у вас такого обозначения нет — возможно, другой препарат.')
+        elif reason == 'Main name matches; verify product and package manually':
+            notes.append('Основное название совпадает. Сверьте производителя, дозировку, форму и упаковку перед подтверждением.')
+        elif reason == 'Search price is an advertised minimum':
+            notes.append('Это цена из результатов поиска, которая может быть указана как «от». Сверьте цену по ссылке.')
+        elif reason == 'Exact name or package differs':
+            notes.append('Полное название или фасовка отличаются.')
+        elif reason == 'Exact manufacturer is unverified':
+            notes.append('Точный производитель не подтверждён.')
         elif reason == 'forms differs':
             notes.append(f'Форма не совпадает: у вас — {_forms(a["forms"])}, на сайте — {_forms(b["forms"])}.')
         elif reason == 'measures differs':

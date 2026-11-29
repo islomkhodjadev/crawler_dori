@@ -373,8 +373,7 @@ function priceBlock(o, big = false) {
     ${o.manual_price != null ? `<small class="edited">${t('price.edited', {p: money(o.observed_price)})}</small>` : ''}</span>`;
 }
 function decisionButtons(o) {
-  // A hard conflict (different strength, form, pack or manufacturer) cannot be approved.
-  const canApprove = o.match_status !== 'accepted' && !o.reasons.some(r => r.includes('differs'));
+  const canApprove = o.match_status !== 'accepted';
   return `<div class="row-actions">${canApprove ? `<button class="approve" data-review="${o.id}" data-status="accepted">${t('review.approve')}</button>` : ''}${o.match_status !== 'rejected' ? `<button class="reject" data-review="${o.id}" data-status="rejected">${t('review.reject')}</button>` : ''}</div>`;
 }
 function renderReview() {

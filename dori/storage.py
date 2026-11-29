@@ -393,28 +393,30 @@ class Store:
     def save_result(self, run_id, product_id, site, details, offers):
         from collections import Counter
         from .logs import get
-        from .matching import exact_match
+        from .matching import reviewable_match
 
         product = self.products([product_id])[0]
-        verified = []
+        saved = []
         rejected = Counter()
         for offer in offers:
-            decision = exact_match(product, offer)
-            if decision['status'] == 'accepted':
-                verified.append((offer, decision))
+            decision = reviewable_match(product, offer)
+            if decision['status'] != 'rejected':
+                saved.append((offer, decision))
             else:
                 rejected.update(decision['reasons'])
-        if details['status'] == 'ok' and not verified:
-            details = {**details, 'status': 'no_results', 'warning': 'Точное совпадение не найдено'}
+        if details['status'] == 'ok' and not saved:
+            details = {**details, 'status': 'no_results', 'warning': 'Похожие товары не найдены'}
         with self.connect() as db:
             cursor = db.execute('INSERT INTO results(run_id,product_id,site,status,details) VALUES (?,?,?,?,?)',
                                 (run_id, product_id, site, details['status'], json.dumps(details)))
-            for offer, decision in verified:
+            for offer, decision in saved:
                 db.execute('INSERT INTO offers(result_id,data,match_status,score,reasons) VALUES (?,?,?,?,?)',
                            (cursor.lastrowid, json.dumps(offer, ensure_ascii=False), decision['status'],
                             decision['score'], json.dumps(decision['reasons'])))
-        get('storage').info('collection stage=save run_id=%s product_id=%s site=%s status=%s candidates=%d verified=%d rejections=%s',
-                            run_id, product_id, site, details['status'], len(offers), len(verified), dict(rejected))
+        get('storage').info('collection stage=save run_id=%s product_id=%s site=%s status=%s candidates=%d verified=%d review=%d rejections=%s',
+                            run_id, product_id, site, details['status'], len(offers),
+                            sum(d['status'] == 'accepted' for _, d in saved),
+                            sum(d['status'] == 'review' for _, d in saved), dict(rejected))
 
     def review(self, offer_id, status):
         if status not in ('accepted','rejected'):
@@ -427,13 +429,20 @@ class Store:
             ).fetchone()
             if not row:
                 raise KeyError('Offer not found')
+            offer = json.loads(row['offer'])
             if status == 'accepted':
-                from .matching import exact_match
-                if exact_match(json.loads(row['product']), json.loads(row['offer']))['status'] != 'accepted':
-                    raise ValueError('Подтвердить можно только точное совпадение товара и упаковки.')
+                from .matching import reviewable_match
+                decision = reviewable_match(json.loads(row['product']), offer)
+                if decision['status'] == 'rejected':
+                    raise ValueError('Основное название или идентификатор товара не совпадает.')
+                if decision['status'] == 'review':
+                    offer['partial_approved'] = True
+            else:
+                offer.pop('partial_approved', None)
             db.execute('DELETE FROM price_advice WHERE run_id=? AND product_id=?',
                        (row['run_id'], row['product_id']))
-            db.execute('UPDATE offers SET match_status=?,reviewed_at=? WHERE id=?', (status, now(), offer_id))
+            db.execute('UPDATE offers SET match_status=?,reviewed_at=?,data=? WHERE id=?',
+                       (status, now(), json.dumps(offer, ensure_ascii=False), offer_id))
 
     def save_advice(self, run_id, product_id, advice):
         with self.connect() as db:
@@ -488,24 +497,29 @@ class Store:
                         # The operator's price replaces the read one everywhere; the read price stays visible.
                         data['observed_price'], data['price'] = data['price'], offer['manual_price']
                     entry['offers'].append(data)
-        from .matching import exact_match, explain, summarize_matches
+        from .matching import explain, reviewable_match, stored_match_status, summarize_matches
         result = []
         for entry in grouped.values():
             original = entry['offers']
             entry['offers'] = []
+            changed = False
             for offer in original:
-                current = exact_match(entry['product'], offer)
-                if current['status'] != 'accepted':
+                current = reviewable_match(entry['product'], offer)
+                status = stored_match_status(current, offer, offer['match_status'], offer['reviewed_at'])
+                changed |= status != offer['match_status']
+                if status is None:
                     continue
+                offer.update(match_status=status, reasons=current['reasons'])
                 entry['offers'].append(offer)
                 offer['comment'] = explain(entry['product'], offer, offer['match_status'], current['reasons'], offer['score'],
-                                           reviewed=bool(offer.get('reviewed_at')), current_status=current['status'])
+                                           reviewed=bool(offer.get('reviewed_at')) and status != 'review',
+                                           current_status=status)
                 if offer.get('manual_price') is not None:
                     was, now_ = (f'{v:,.0f}'.replace(',', ' ') for v in (offer['observed_price'], offer['price']))
                     offer['comment'] += f' Цена исправлена вручную: было {was} сум, стало {now_} сум.'
             entry['estimate'] = estimate(entry['offers'], entry['product'].get('invoice_price'))
             entry['advice'] = (advice.get(entry['product']['id'])
-                               if len(original) == len(entry['offers']) and entry['estimate']['value'] is not None else None)
+                               if not changed and entry['estimate']['value'] is not None else None)
             entry['matching']=summarize_matches(entry['offers'],entry['sources'])
             result.append(entry)
         if branch:
@@ -526,7 +540,7 @@ class Store:
                 branch = json.loads(run['branch'])
                 branch.pop('prices')
                 run['branch'] = branch
-            candidate_rows=db.execute('''SELECT o.match_status,r.product_id,r.site,o.data AS offer,p.data AS product
+            candidate_rows=db.execute('''SELECT o.match_status,o.reviewed_at,r.product_id,r.site,o.data AS offer,p.data AS product
                 FROM offers o JOIN results r ON r.id=o.result_id JOIN products p ON p.id=r.product_id WHERE r.run_id=?''',(run_id,)).fetchall()
             results=[dict(r) for r in db.execute('SELECT * FROM results WHERE run_id=? ORDER BY id',(run_id,))]
             active=None
@@ -535,7 +549,7 @@ class Store:
                 if p:active={'id':run['active_product_id'],'name':json.loads(p['data'])['name'],'site':run['active_site']}
             names={r['id']:json.loads(r['data'])['name'] for r in db.execute('''SELECT p.id,p.data FROM products p
                 WHERE p.id IN (SELECT product_id FROM results WHERE run_id=?)''',(run_id,))}
-        from .matching import exact_match
+        from .matching import reviewable_match, stored_match_status
         totals={'accepted':0,'rejected':0,'review':0,'total':0}
         matched=set(); reviews=set(); accepted_sites={}; source_stats={}
         source_names=json.loads(run['sites'] or '[]') if run else []
@@ -551,10 +565,12 @@ class Store:
             source['errors']+=r['status'] not in ('ok','no_results')
             per_result[r['product_id'],r['site']]={'accepted':0,'rejected':0,'review':0}
         for candidate in candidate_rows:
-            if exact_match(json.loads(candidate['product']), json.loads(candidate['offer']))['status'] != 'accepted':
+            offer = json.loads(candidate['offer'])
+            decision = reviewable_match(json.loads(candidate['product']), offer)
+            status = stored_match_status(decision, offer, candidate['match_status'], candidate['reviewed_at'])
+            if status is None:
                 continue
             totals['total'] += 1
-            status=candidate['match_status']
             if status in totals:totals[status]+=1
             source=source_stats[candidate['site']]
             source['candidates']+=1

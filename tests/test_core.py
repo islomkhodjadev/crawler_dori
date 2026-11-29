@@ -144,20 +144,24 @@ def test_storage_run_history_and_review(tmp_path):
     assert store.report(r1)['products'][0]['offers']
 
 
-def test_hard_conflicts_cannot_be_manually_accepted(tmp_path):
-    store=Store(str(tmp_path/'db.sqlite3'))
-    pid=store.import_products([product()], 'test')[0]
-    run=store.create_run([product()])
-    store.save_result(run,pid,'arzon',{'status':'ok'},[offer('Тест 2000МЕ капс №30')])
-    assert store.report(run)['products'][0]['offers'] == []
-    # Earlier releases persisted rejected candidates. Their IDs remain protected.
+def test_partial_match_requires_human_approval(tmp_path):
+    store = Store(str(tmp_path / 'db.sqlite3'))
+    pid = store.import_products([product()], 'test')[0]
+    run = store.create_run([product()])
+    store.save_result(run, pid, 'arzon', {'status': 'ok'}, [
+        offer('Тест 2000МЕ капс №30'), offer('Другой 2000МЕ капс №30'),
+    ])
+    row = store.report(run)['products'][0]
+    candidate, = row['offers']
+    assert candidate['match_status'] == 'review'
+    assert row['estimate']['value'] is None
     with store.connect() as db:
-        row = db.execute('SELECT id FROM results WHERE run_id=?', (run,)).fetchone()
-        oid = db.execute('INSERT INTO offers(result_id,data,match_status,score,reasons) VALUES (?,?,?,?,?)',
-                         (row['id'], json.dumps(offer('Тест 2000МЕ капс №30')), 'review', 1, '[]')).lastrowid
-    with pytest.raises(ValueError):
-        store.review(oid,'accepted')
-    assert store.report(run)['products'][0]['offers'] == []
+        db.execute("UPDATE offers SET match_status='accepted' WHERE id=?", (candidate['id'],))
+    assert store.report(run)['products'][0]['estimate']['value'] is None
+    store.review(candidate['id'], 'accepted')
+    row = store.report(run)['products'][0]
+    assert row['offers'][0]['match_status'] == 'accepted'
+    assert row['estimate']['value'] == candidate['price']
 
 
 def test_web_import_report_and_formula_safe_export(tmp_path):

@@ -43,13 +43,13 @@ async def test_arzon_does_not_open_partial_product():
             pytest.fail('An unverified product page was opened')
 
     offers, details = await agent_search_arzon(Agent(), {'name': 'Азитромицин 500 мг №3'})
-    assert not offers and details['status'] == 'no_results'
+    assert offers and all(offer['review_only'] for offer in offers) and details['status'] == 'ok'
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('redirected', [False, True])
 async def test_oson_opens_exact_listing_and_checks_landed_page(monkeypatch, redirected):
-    correct = {**PRODUCT, 'url': OSON_URL, 'site': 'oson'}
+    correct = {**PRODUCT, 'url': OSON_URL, 'site': 'oson', 'price': 54000}
     wrong = {**correct, 'name': 'Азитромицин FFS 500 мг таб. №3', 'url': OSON_URL + '-ffs'}
 
     async def search(*args):
@@ -65,6 +65,6 @@ async def test_oson_opens_exact_listing_and_checks_landed_page(monkeypatch, redi
     monkeypatch.delenv('OPENAI_API_KEY', raising=False)
     offers, details = await agent_search_oson(Agent(), PRODUCT, use_ai=False)
     if redirected:
-        assert not offers and details['status'] == 'no_results'
+        assert offers and all(offer['review_only'] for offer in offers) and details['status'] == 'ok'
     else:
         assert offers[0]['price'] == 54000 and offers[0]['identity_verified']

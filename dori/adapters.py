@@ -14,7 +14,7 @@ from playwright.async_api import async_playwright
 from .challenge import settle, retry_after_seconds
 from .browser_config import launch_options
 from .logs import clip, get
-from .matching import exact_match, identity_label, same_product_label
+from .matching import exact_match, identity_label, reviewable_match, same_product_label
 from .page_state import classify_text, has_visible_price
 
 log = get('adapters')
@@ -157,6 +157,24 @@ def parse_oson_pharmacies(data, product_name, product_url):
     return offers
 
 
+def search_candidates_for_review(product, offers, url):
+    candidates = []
+    seen = set()
+    for offer in offers:
+        candidate = {**offer, 'review_only': True}
+        price = candidate.get('price')
+        if not isinstance(price, (int, float)) or not 0 < price < float('inf'):
+            continue
+        key = (candidate['name'], candidate.get('manufacturer'), price, candidate.get('url'))
+        if key not in seen and reviewable_match(product, candidate)['status'] == 'review':
+            candidates.append(candidate)
+            seen.add(key)
+    if candidates:
+        return candidates, {'status': 'ok', 'url': url, 'extraction_method': 'search_candidates',
+                            'warning': 'Похожие товары ожидают ручной проверки'}
+    return [], {'status': 'no_results', 'url': url, 'warning': 'Похожие товары не найдены'}
+
+
 async def agent_search_oson(agent_bus, product, use_ai=None):
     """Fetch Oson search results through the connected Chrome extension agent.
     If the primary search returns no parseable offers, try AI-generated name variants."""
@@ -202,6 +220,7 @@ async def agent_search_oson(agent_bus, product, use_ai=None):
                             'scope': f'Oson per-pharmacy prices (region {region_ids})'}
         return None
 
+    review_candidates = list(fetched[0])
     verified = await pharmacy_prices(fetched)
     if verified:
         return verified
@@ -217,14 +236,15 @@ async def agent_search_oson(agent_bus, product, use_ai=None):
                 continue
             seen.add(key)
             alternative = await _fetch_oson_page(agent_bus, variant)
-            if alternative and (verified := await pharmacy_prices(alternative)):
-                return verified
+            if alternative:
+                review_candidates.extend(alternative[0])
+                if verified := await pharmacy_prices(alternative):
+                    return verified
 
     _, html, final_url = fetched
     state = classify_text(BeautifulSoup(html, 'html.parser').get_text(' ', strip=True))
     log.info('Oson exact listing not verified product_id=%s page_state=%s', product.get('id'), state)
-    return [], {'status': 'no_results', 'url': final_url, 'pages': 1,
-                'warning': 'Точное совпадение товара и цены не подтверждено'}
+    return search_candidates_for_review(product, review_candidates, final_url)
 
 
 def exact_product_listing(product, offers, host, paths):
@@ -353,7 +373,7 @@ async def agent_search_arzon(agent_bus, product, region_id=2114):
 
     best = exact_product_listing(product, search_offers, 'arzonapteka.uz', ('/ru/products/', '/uz/products/', '/products/'))
     if not best:
-        return [], {'status': 'no_results', 'url': search_url, 'warning': 'Точное совпадение не найдено'}
+        return search_candidates_for_review(product, search_offers, search_url)
     product_url, product_name = best['url'], best['name']
 
     # Now ask the extension to do the multi-step pharmacy fetch
@@ -368,8 +388,7 @@ async def agent_search_arzon(agent_bus, product, region_id=2114):
              product.get('id'), len(html), len(offers))
     log_html_evidence('arzon', 'pharmacy', html, offers)
     if not offers:
-        return [], {'status': 'no_results', 'url': product_url,
-                    'warning': 'Цена для точной позиции не подтверждена'}
+        return search_candidates_for_review(product, search_offers, search_url)
 
     for offer in offers:
         apply_listing_identity(offer, best)
