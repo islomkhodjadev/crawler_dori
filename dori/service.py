@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections import Counter
 from .adapters import BrowserCrawler, VerificationRequired, now
 from .logs import collection_context, get
 
@@ -62,7 +63,11 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
                         from .local_area import mark_local_offers
                         center, agent_name = area
                         mark_local_offers(offers, center, branch['radius_km'], agent_name, known_locations)
-                        details.update(search_lat=center[0], search_lng=center[1], search_agent=agent_name,
+                        counts = Counter(offer['location_status'] for offer in offers)
+                        log.info('collection stage=radius_filter radius_km=%s offers=%d statuses=%s',
+                                 branch['radius_km'], len(offers), dict(counts))
+                        lat, lng = center or (None, None)
+                        details.update(search_lat=lat, search_lng=lng, search_agent=agent_name,
                                        radius_km=branch['radius_km'])
                     log.info('result run=%s product_id=%s site=%s status=%s offers=%d', run_id, product['id'], site, details.get('status'), len(offers))
                     store.save_result(run_id, product['id'], site, details, offers)
@@ -86,7 +91,7 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
                     if not assignment or assignment['store_id'] != branch['store_id'] or info.id in seen:
                         continue
                     center = coordinates(assignment['lat'], assignment['lng']) or coordinates(branch['lat'], branch['lng'])
-                    if center:
+                    if center or branch['radius_km'] is None:
                         workers.append((PinnedAgentBus(agent_bus, ws), (center, info.name)))
                         seen.add(info.id)
                 if workers:

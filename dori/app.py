@@ -33,7 +33,7 @@ class CrawlRequest(BaseModel):
     sites: list[str] = Field(default_factory=lambda: ['arzon', 'oson'], min_length=1, max_length=2)
     use_ai: bool | None = None
     store_ids: list[int] = Field(default_factory=list, max_length=100)
-    radius_km: float = Field(default=3, ge=0.1, le=25, allow_inf_nan=False)
+    radius_km: float | None = Field(default=3, ge=0.1, le=25, allow_inf_nan=False)
 
 
 class ConnectionRequest(BaseModel):

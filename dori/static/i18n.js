@@ -1,6 +1,9 @@
 // Interface text in three languages. Match comments from the server stay in Russian.
 const I18N = {
   ru: {
+    'area.radiusEnabled': "Ограничить по радиусу",
+    'area.unrestricted': "Без ограничения по радиусу",
+    'area.waitingAgent': "Ожидаем агента филиала {branch}.",
     'collect.blockedByRun': "Новый сбор заблокирован заданием №{id}{branch}. Дождитесь завершения или остановите это задание.",
     'collect.stopRun': "Остановить сбор №{id}",
     'help.howIntro': "Predictor сравнивает цены выбранного филиала 03 Dorixona с предложениями ArzonApteka и Oson. Совпадения можно проверить и выгрузить в Excel.",
@@ -162,6 +165,9 @@ const I18N = {
     'help.faq5q': 'Как добавить штрихкод для точного поиска', 'help.faq5a': 'Добавьте колонку «Штрихкод» (или barcode) в исходный Excel. При наличии штрихкода система использует его вместо названия — поиск становится точнее.',
   },
   uz: {
+    'area.radiusEnabled': "Radius bo‘yicha cheklash",
+    'area.unrestricted': "Radius cheklovisiz",
+    'area.waitingAgent': "{branch} filiali uchun agent kutilmoqda.",
     'collect.blockedByRun': "№{id}{branch} vazifasi tufayli yangi yig‘ish bloklangan. Kuting yoki vazifani to‘xtating.",
     'collect.stopRun': "№{id} yig‘ishni to‘xtatish",
     'help.howIntro': "Predictor tanlangan 03 Dorixona filiali narxlarini ArzonApteka va Oson takliflari bilan taqqoslaydi. Mosliklarni tekshirish va Excel faylini yuklab olish mumkin.",
@@ -323,6 +329,9 @@ const I18N = {
     'help.faq5q': "Aniq qidiruv uchun shtrix-kod qanday qo'shiladi", 'help.faq5a': "Manba Excel fayliga «Shtrix-kod» (yoki barcode) ustunini qo'shing. Shtrix-kod bo'lsa tizim nomning o'rniga uni ishlatadi.",
   },
   en: {
+    'area.radiusEnabled': "Limit by radius",
+    'area.unrestricted': "No radius limit",
+    'area.waitingAgent': "Waiting for an agent for {branch}.",
     'collect.blockedByRun': "Run #{id}{branch} blocks a new collection. Wait for it to finish or stop that run.",
     'collect.stopRun': "Stop run #{id}",
     'help.howIntro': "Predictor compares prices for a selected 03 Dorixona branch with ArzonApteka and Oson offers. You can review matches and export results to Excel.",

@@ -117,7 +117,7 @@ function nextStep() {
   if (waiting) return ['connect', t('next.verify', {site: siteName((waiting.error || '').split(':')[0])})];
   const live = runs.find(r => r.id === currentRun && ['queued', 'running'].includes(r.status))
     || runs.find(r => ['queued', 'running'].includes(r.status));
-  if (live?.status === 'queued' && live.branch) return ['agents', t('area.waiting', {branch: live.branch.store_name})];
+  if (live?.status === 'queued' && live.branch) return ['agents', t(live.branch.radius_km === null ? 'area.waitingAgent' : 'area.waiting', {branch: live.branch.store_name})];
   if (live) return ['collect', t('next.running', {done: live.completed, total: live.total})];
   const review = reviewItems().length;
   if (review) return ['review', t('next.review', {n: review})];
@@ -245,11 +245,15 @@ function liveCollection(selectedOnly = false) {
   return pending.find(run => run.id === currentRun) || pending[0];
 }
 
+function radiusEnabled() {
+  return collectionBranches.size > 0 && $('#collect-radius-enabled').checked;
+}
+
 function collectBlocker() {
   const live = liveCollection(true);
   if (live) return t('collect.blockedByRun', {id: live.id, branch: live.branch ? ' · ' + live.branch.store_name : ''});
   const radius = $('#collect-radius');
-  if (collectionBranches.size && (!radius.value || !radius.validity.valid)) return t('area.invalidRadius');
+  if (radiusEnabled() && (!radius.value || !radius.validity.valid)) return t('area.invalidRadius');
   if (!selected.size) return t('collect.noSelection');
   if (!sites.size) return t('collect.noSites');
   if (!collectionBranches.size && !connectionsReady()) return t('collect.notReady');
@@ -257,6 +261,7 @@ function collectBlocker() {
 }
 function renderCollect() {
   $('#collect-selected').textContent = selected.size;
+  $('#collect-radius').disabled = !radiusEnabled();
   $('#collect-branches').hidden = !allStores.length;
   $('#collect-branch-list').innerHTML = allStores.map(branch => `
     <label class="check"><input type="checkbox" data-collect-branch="${branch.store_id}"
@@ -388,7 +393,7 @@ function renderReview() {
 }
 function offerLine(p, o) {
   const area = o.location_status ? `<small class="location-badge">${esc(t('area.' + o.location_status, {km: o.distance_km}))}
-    · ${esc(o.search_agent)} · ${esc(o.search_lat)}, ${esc(o.search_lng)}</small>` : '';
+    · ${esc(o.search_agent)}${o.search_lat == null ? '' : ` · ${esc(o.search_lat)}, ${esc(o.search_lng)}`}</small>` : '';
   const locText = o.pharmacy_address || (o.location && o.location !== 'Узбекистан' && o.location !== 'Uzbekistan (site default)' ? o.location : '');
   const pharmacyLabel = o.pharmacy_name ? `<span class="pharmacy-label">🏪 ${esc(o.pharmacy_name)}</span>` : '';
   const locBadge = locText ? `<span class="location-badge">📍 ${esc(locText)}</span>` : '';
@@ -528,7 +533,7 @@ function renderResults(entries) {
   }).join('');
 }
 // AI price advice needs confirmed competitor prices; our Excel price is optional.
-const canAdvise = entry => entry.offers.some(o => (!o.location_status || o.location_status === 'nearby') && o.match_status === 'accepted' && o.price > 0);
+const canAdvise = entry => entry.offers.some(o => [undefined, null, 'nearby', 'unrestricted'].includes(o.location_status) && o.match_status === 'accepted' && o.price > 0);
 function optimalCell(entry) {
   if (entry.advice) return `<strong class="optimal">${money(entry.advice.price)}</strong><button class="link small" data-advice="${entry.product.id}">${t('advice.recalc')}</button>`;
   if (!canAdvise(entry)) return '<span class="muted">—</span>';
@@ -782,18 +787,19 @@ $('#collect-branch-list').onchange = event => {
   renderCollect();
 };
 $('#collect-radius').addEventListener('input', renderCollect);
+$('#collect-radius-enabled').addEventListener('change', renderCollect);
 $('#crawl').onclick = async () => {
   try {
     $('#crawl').disabled = true;
     const radius = $('#collect-radius');
-    if (collectionBranches.size && (!radius.value || !radius.reportValidity())) {
+    if (radiusEnabled() && (!radius.value || !radius.reportValidity())) {
       toast(t('area.invalidRadius'));
       renderCollect();
       return;
     }
     const r = await post('/api/crawl', {
       product_ids: [...selected], sites: chosenSites(), use_ai: $('#use-ai').checked,
-      store_ids: [...collectionBranches], radius_km: collectionBranches.size ? Number(radius.value) : 3,
+      store_ids: [...collectionBranches], radius_km: radiusEnabled() ? Number(radius.value) : null,
     });
     selectRun(r.run_id); await refreshRuns(); toast(t('collect.started'));
   } catch (x) { toast(x.message); renderCollect(); }

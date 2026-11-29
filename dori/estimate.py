@@ -10,7 +10,7 @@ def estimate(offers, invoice_price=None):
         if eligible_for_comparison(offer) and offer.get('match_status') == 'accepted' and offer.get('currency') == 'UZS' and offer['price'] > 0:
             # Deduplicate identical listings; never combine different products implicitly.
             key = offer['url']
-            if offer.get('location_status') == 'nearby':
+            if offer.get('location_status') in ('nearby', 'unrestricted') and offer.get('price_kind') == 'per_pharmacy':
                 key = (key, offer.get('pharmacy_name'), offer.get('pharmacy_address'),
                        offer.get('latitude'), offer.get('longitude'))
             sites[offer['site']][key] = offer['price']

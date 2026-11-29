@@ -45,20 +45,28 @@ def address_key(offer):
 def mark_local_offers(offers, center, radius_km, agent_name, known_locations=None):
     from .geocode import _haversine
 
+    center = coordinates(*center) if center else None
+    lat, lng = center or (None, None)
     for offer in offers:
         point = None
         if offer.get('price_kind') == 'per_pharmacy':
             point = (known_locations or {}).get(address_key(offer)) or pharmacy_coordinates(offer)
             if point:
                 offer['latitude'], offer['longitude'] = point
-        distance = _haversine(*center, *point) if point else None
+        distance = _haversine(lat, lng, *point) if point and lat is not None else None
+        if radius_km is None:
+            status = 'unrestricted'
+        elif distance is None:
+            status = 'unknown'
+        else:
+            status = 'nearby' if distance <= radius_km else 'outside'
         offer.update(
             distance_km=round(distance, 3) if distance is not None else None,
-            location_status=('unknown' if distance is None else 'nearby' if distance <= radius_km else 'outside'),
-            search_lat=center[0], search_lng=center[1],
+            location_status=status,
+            search_lat=lat, search_lng=lng,
             radius_km=radius_km, search_agent=agent_name,
         )
 
 
 def eligible_for_comparison(offer):
-    return offer.get('location_status') in (None, 'nearby')
+    return offer.get('location_status') in (None, 'nearby', 'unrestricted')

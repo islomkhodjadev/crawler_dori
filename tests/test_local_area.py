@@ -164,3 +164,24 @@ def test_unrelated_branch_can_start_and_waiting_runs_survive_recovery(tmp_path):
     assert pending[0][1][0]['invoice_price'] == 30000
     assert pending[0][2] == ('arzon',)
     assert pending[0][3]['use_ai'] is False
+
+
+def test_optional_radius_includes_distant_and_unlocated_exact_offers():
+    from dori.app import CrawlRequest
+    from dori.estimate import estimate
+    from dori.local_area import mark_local_offers
+
+    options = {'product_ids': [1], 'store_ids': [2]}
+    assert CrawlRequest(**options).radius_km == 3
+    assert CrawlRequest(**options, radius_km=None).radius_km is None
+    offers = [
+        {'price_kind': 'per_pharmacy', 'site': 'oson', 'url': 'https://osonapteka.uz/pos-product/product',
+         'match_status': 'accepted', 'currency': 'UZS', 'pharmacy_name': name, 'price': price,
+         'latitude': lat, 'longitude': lng}
+        for name, price, lat, lng in [('Nearby', 100, 41.30, 69.25), ('Far', 200, 41.40, 69.25), ('Unknown', 400, None, None)]
+    ]
+    mark_local_offers(offers, (41.3, 69.25), 3, 'Agent')
+    assert estimate(offers)['value'] == 100
+    mark_local_offers(offers, None, None, 'Agent')
+    assert estimate(offers)['value'] == 200
+    assert estimate(offers)['accepted_listings'] == 3
