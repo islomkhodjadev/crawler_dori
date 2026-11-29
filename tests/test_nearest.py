@@ -185,3 +185,50 @@ def test_limit_words_in_hidden_translations_are_not_a_limit():
     translations = '<script>self.__next_f.push([1,"{\\"limit\\":{\\"title\\":\\"Лимит поисков исчерпан\\"}}"])</script>'
     assert not arzon_limit_shown('<html><body><h1>Выбор аптеки</h1><p>Аптека</p>' + translations + '</body></html>')
     assert arzon_limit_shown('<html><body><div role="dialog"><h2>Лимит поисков исчерпан</h2></div>' + translations + '</body></html>')
+
+
+def test_queue_worker_prices_products_around_the_agents_branch(tmp_path, monkeypatch):
+    from dori.queue import CrawlQueue, queue_worker
+    from dori.storage import Store
+
+    db = Store(str(tmp_path / 'db.sqlite3'))
+    pid = db.import_products([{'name': PRODUCT['name'], 'manufacturer': PRODUCT['manufacturer'], 'invoice_price': 26500.0}], 'test')[0]
+    db.assign_agent('branch-agent', 13, 41.322628, 69.277426)
+    queue = CrawlQueue(db.path)
+    seen = {}
+
+    async def oson(bus, product, judge=None, nearby=None, **options):
+        seen.update(judge=judge is not None, nearby=nearby)
+        offers = parse_oson_pharmacies(store(), NAME, PAGE)
+        for offer in offers:
+            offer.update(identity_verified=True, price=22000.0,
+                         ai={'label': 'exact', 'confidence': .97, 'reason': 'тест', 'model': 'fake'})
+        return offers, {'status': 'ok', 'url': PAGE, 'ai_judged': True}
+
+    class Bus(Agent):
+        def connected(self):
+            return 1
+
+        def agent_name(self):
+            return 'Аптека FOM №1'
+
+    monkeypatch.setattr('dori.adapters.agent_search_oson', oson)
+    run = db.create_run(1, sites=['oson'], force=True)
+    db.update_run(run, status='running')
+    session = queue.create_session(run, 'test', 1)
+    queue.enqueue(session, [pid], ('oson',))
+
+    async def drive():
+        worker = asyncio.create_task(queue_worker(Bus(), 'branch-agent', queue, db, run, session))
+        for _ in range(100):
+            if db.report(run)['products']:
+                break
+            await asyncio.sleep(.05)
+        queue.stop_session()
+        await asyncio.wait_for(worker, timeout=3)
+    asyncio.run(drive())
+    assert seen == {'judge': True, 'nearby': ((41.322628, 69.277426), 3.0)}
+    row = db.report(run)['products'][0]
+    assert {o['pharmacy_name']: (o['match_status'], o['location_status']) for o in row['offers']} == {
+        'Рядом': ('accepted', 'nearby'), 'Далеко': ('accepted', 'outside')}
+    assert row['estimate']['value'] == 22000.0

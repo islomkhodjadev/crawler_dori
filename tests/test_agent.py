@@ -96,7 +96,7 @@ async def test_queue_restart_with_two_connected_workers(tmp_path, monkeypatch):
     entered = asyncio.Queue()
     release = asyncio.Event()
 
-    async def search(pinned_bus, product):
+    async def search(pinned_bus, product, **options):
         await entered.put(product['id'])
         await release.wait()
         return [], {'status': 'no_results', 'observed_at': now()}

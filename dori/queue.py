@@ -213,8 +213,24 @@ async def queue_worker(pinned_bus, agent_id: str, queue: CrawlQueue, store, run_
     """
     from .adapters import agent_search_oson, agent_search_arzon, now
     from .geocode import attach_nearest_branches
+    from .local_area import coordinates, mark_local_offers
 
-    log.info('queue worker start agent=%s run=%s', agent_id, run_id)
+    async def judge(product, candidates):
+        from .ai import judge_offers
+        return await judge_offers(store, product, candidates)
+
+    # The agent's browser sits in its branch: prices are the pharmacies around that branch, as in a branch run.
+    assignment = store.agent_assignments().get(agent_id) or {}
+    center = coordinates(assignment.get('lat'), assignment.get('lng'))
+    if not center and assignment.get('store_id') is not None:
+        branch = next((b for b in store.stores() if b['store_id'] == assignment['store_id']), {})
+        center = coordinates(branch.get('lat'), branch.get('lng'))
+    radius_km = float(os.getenv('QUEUE_RADIUS_KM', '3')) if center else None
+    nearby = (center, radius_km) if center else None
+    agent_name = getattr(pinned_bus, 'agent_name', lambda: agent_id)()
+    known_locations = store.competitor_locations() if center else None
+
+    log.info('queue worker start agent=%s run=%s nearby=%s', agent_id, run_id, nearby)
     while queue.active_session_id == session_id:
         task = queue.next_task(agent_id)
         if task is None:
@@ -237,17 +253,27 @@ async def queue_worker(pinned_bus, agent_id: str, queue: CrawlQueue, store, run_
         with collection_context(run_id, product_id, site):
             try:
                 if site == 'oson' and pinned_bus.connected():
-                    offers, details = await agent_search_oson(pinned_bus, product)
-                    if offers:
-                        await attach_nearest_branches(offers, store.stores())
+                    offers, details = await agent_search_oson(pinned_bus, product, judge=judge, nearby=nearby)
                 elif site == 'arzon' and pinned_bus.connected():
-                    region_id = int(os.getenv('ARZON_REGION_ID', '2114'))
-                    offers, details = await agent_search_arzon(pinned_bus, product, region_id=region_id)
-                    if offers:
-                        await attach_nearest_branches(offers, store.stores())
+                    region_id = int(os.getenv('ARZON_NEAREST_REGION_ID', '2106') if center
+                                    else os.getenv('ARZON_REGION_ID', '2114'))
+                    offers, details = await agent_search_arzon(pinned_bus, product, region_id=region_id,
+                                                               judge=judge, nearby=nearby)
                 else:
                     details = {'status': 'skipped', 'error': f'Agent not connected for {site}',
                                'observed_at': now()}
+                if not details.get('ai_judged') and any(offer.get('review_only') for offer in offers):
+                    try:
+                        offers = await judge(product, offers)
+                    except Exception as exc:
+                        log.warning('collection stage=ai_judge skipped: %s', type(exc).__name__)
+                        offers = [o for o in offers if o.get('rule_review', True)]
+                if center:
+                    mark_local_offers(offers, center, radius_km, agent_name, known_locations)
+                    details.update(search_lat=center[0], search_lng=center[1], search_agent=agent_name,
+                                   radius_km=radius_km)
+                elif offers:
+                    await attach_nearest_branches(offers, store.stores())
 
                 if queue.active_session_id != session_id:
                     break

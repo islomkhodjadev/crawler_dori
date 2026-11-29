@@ -282,3 +282,7 @@ class PinnedAgentBus:
 
     def agent_key(self) -> str:
         return self._bus.agent_key(self._ws)
+
+    def agent_name(self) -> str:
+        info = self._bus._agents.get(self._ws)
+        return info.name if info else ''
