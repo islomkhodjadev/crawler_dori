@@ -1,0 +1,113 @@
+import asyncio
+import json
+
+from dori.adapters import (agent_search_arzon, agent_search_oson, arzon_limit_reached, oson_page_lists_product,
+                           parse_arzon_pharmacies, parse_oson_pharmacies)
+from dori.agent import AgentBus, AgentInfo
+from dori.local_area import mark_local_offers
+
+SLUG = 'l-tiroksin-50-tab-50mkg-n50-berlin-chemiemenarini-gyermaniya'
+PAGE = 'https://osonapteka.uz/pos-product/' + SLUG
+NAME = 'L-Тироксин 50 таб. 50мкг №50'
+PRODUCT = {'id': 18, 'name': 'L-ТИРОКСИН 50 БЕРЛИН ХЕМИ ТАБ №50', 'manufacturer': 'БЕРЛИН-ХЕМИ, ГЕРМАНИЯ'}
+
+
+def store(ordering='distance', slug=SLUG):
+    def row(name, price, distance):
+        return {'slug': name, 'name': name, 'address': 'ул. 1', 'regionName': 'Мирабад', 'distance': distance,
+                'totalAmount': price, 'productList': [{'productName': NAME, 'slug': slug, 'price': price}]}
+    return json.dumps({'ordering': ordering, 'currentPage': 1, 'totalPages': 9,
+                       'posList': [row('Рядом', 27000, 850), row('Далеко', 25000, 7400)]})
+
+
+def test_oson_distance_comes_from_the_sites_nearest_sort():
+    offers = parse_oson_pharmacies(store(), NAME, PAGE)
+    assert [o.get('site_distance_km') for o in offers] == [0.85, 7.4]
+    assert all('site_distance_km' not in o for o in parse_oson_pharmacies(store('total'), NAME, PAGE))
+    mark_local_offers(offers, (41.32, 69.27), 3.0, 'Агент')
+    assert [(o['location_status'], o['distance_km']) for o in offers] == [('nearby', 0.85), ('outside', 7.4)]
+
+
+def test_oson_page_is_identified_by_the_product_slug_on_each_row():
+    assert oson_page_lists_product(store(), PAGE + '?region=ozbekiston-boylab')
+    assert not oson_page_lists_product(store(slug='another-product'), PAGE)
+    assert not oson_page_lists_product('<html></html>', PAGE)
+
+
+def test_arzon_card_distance_is_read_in_nearest_mode():
+    html = ('<p>Аптека А</p><p>850 м</p><p>Адрес: ул. Первая</p><p>L-Тироксин</p><p>1 шт × 27 000 сўм</p><p>Выбрать</p>'
+            '<p>Аптека Б</p><p>4,2 км</p><p>Адрес: ул. Вторая</p><p>L-Тироксин</p><p>1 шт × 25 000 сўм</p><p>Выбрать</p>'
+            '<p>Аптека В</p><p>Адрес: ул. Третья</p><p>L-Тироксин</p><p>1 шт × 26 000 сўм</p>')
+    offers = parse_arzon_pharmacies(html, 'L-Тироксин', 'https://arzonapteka.uz/ru/products/x')
+    assert [(o['pharmacy_name'], o.get('site_distance_km')) for o in offers] == [
+        ('Аптека А', 0.85), ('Аптека Б', 4.2), ('Аптека В', None)]
+
+
+def test_only_new_extensions_are_asked_for_nearest():
+    bus = AgentBus()
+    old, new = object(), object()
+    bus._agents[old] = AgentInfo(id='a', name='old', version='1.2.2')
+    assert not bus.supports_nearest(old) and not bus.supports_nearest()
+    bus._agents.pop(old)
+    bus._agents[new] = AgentInfo(id='b', name='new', version='1.3.0')
+    assert bus.supports_nearest(new) and bus.supports_nearest()
+
+
+class Agent:
+    def __init__(self):
+        self.asked = []
+
+    def supports_nearest(self):
+        return True
+
+    def agent_key(self):
+        return 'branch-agent'
+
+
+def test_branch_run_opens_oson_in_nearest_mode(monkeypatch):
+    card = {'site': 'oson', 'name': NAME + ' (Berlin-Chemie/Menarini (Германия))', 'manufacturer': '', 'price': 26000.0,
+            'currency': 'UZS', 'url': PAGE, 'price_kind': 'advertised_minimum'}
+
+    async def search(*args):
+        return [card], '<html></html>', 'https://osonapteka.uz/search'
+
+    async def judge(product, candidates):
+        for c in candidates:
+            c['ai'] = {'label': 'exact', 'confidence': .97, 'reason': 'тест', 'model': 'fake'}
+        return candidates
+
+    class Oson(Agent):
+        async def fetch_oson_pharmacies(self, url, regions, nearest=None):
+            self.asked.append(nearest)
+            return {'url': url, 'product_name': 'Цены в аптеках', 'nearest': True, 'pages': 1, 'data': store()}
+
+    agent = Oson()
+    monkeypatch.setattr('dori.adapters._fetch_oson_page', search)
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    offers, details = asyncio.run(agent_search_oson(agent, PRODUCT, use_ai=False, judge=judge, nearby_km=3.0))
+    assert agent.asked == [{'nearest': True, 'radius_m': 3000, 'max_pages': 3}]
+    assert [o['site_distance_km'] for o in offers] == [0.85, 7.4] and all(o['ai']['label'] == 'exact' for o in offers)
+
+
+def test_arzon_daily_limit_is_reported_and_not_retried(monkeypatch):
+    monkeypatch.setattr('dori.adapters._arzon_limit_day', {})
+
+    async def judge(product, candidates):
+        for c in candidates:
+            c['ai'] = {'label': 'exact', 'confidence': .97, 'reason': 'тест', 'model': 'fake'}
+        return candidates
+
+    class Arzon(Agent):
+        async def fetch(self, url, site):
+            return {'html': '<article data-product-card="detailed"><p>L-Тироксин 50 Берлин-хеми, 50 мкг таб. №50</p>'
+                            '<p>26 000 сўм</p><a aria-label="L-Тироксин" href="/ru/products/l-1"></a></article>'}
+
+        async def fetch_arzon_pharmacies(self, url, region, nearest=None):
+            self.asked.append(url)
+            return {'html': '<p>Лимит поисков исчерпан</p><p>Вы использовали все поиски на сегодня.</p>', 'url': url}
+
+    agent = Arzon()
+    for _ in range(2):
+        offers, details = asyncio.run(agent_search_arzon(agent, PRODUCT, judge=judge, nearby_km=3.0))
+        assert details.get('site_limit') and offers and all(o['review_only'] for o in offers)
+    assert len(agent.asked) == 1 and arzon_limit_reached(agent)

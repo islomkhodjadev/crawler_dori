@@ -17,7 +17,7 @@ def classify_text(text):
         return 'human_verification'
     if any(x in body for x in ('access forbidden','access denied','security detection','debugging detected','доступ запрещен','доступ запрещён')):
         return 'access_blocked'
-    if any(x in body for x in ('too many requests','слишком много запросов','rate limit')):
+    if any(x in body for x in ('too many requests','слишком много запросов','rate limit','лимит поисков исчерпан')):
         return 'rate_limited'
     if any(x in body for x in ('ничего не найдено','ничего не нашли','нет результатов','лекарств: 0','no results')):
         return 'no_results'

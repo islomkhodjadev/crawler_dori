@@ -54,6 +54,9 @@ def mark_local_offers(offers, center, radius_km, agent_name, known_locations=Non
             if point:
                 offer['latitude'], offer['longitude'] = point
         distance = _haversine(lat, lng, *point) if point and lat is not None else None
+        if distance is None and offer.get('site_distance_km') is not None:
+            # The site measured it from the agent's own browser location, which is the branch.
+            distance = float(offer['site_distance_km'])
         if radius_km is None:
             status = 'unrestricted'
         elif distance is None:

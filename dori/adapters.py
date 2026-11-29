@@ -118,13 +118,17 @@ def parse_oson_pharmacies(data, product_name, product_url):
                 price = ph.get('totalAmount') or ph.get('minPrice')
                 if name and price and price > 0:
                     lat, lng = pharmacy_coordinates(ph) or (None, None)
-                    offers.append(dict(
+                    offer = dict(
                         site='oson', site_id=ph.get('slug', ''), name=product_name,
                         manufacturer='', price=float(price), currency='UZS',
                         url=product_url, observed_at=now(),
                         price_kind='per_pharmacy',
                         location=region, pharmacy_name=name, pharmacy_address=addr, latitude=lat, longitude=lng,
-                    ))
+                    )
+                    distance = ph.get('distance')
+                    if state.get('ordering') == 'distance' and isinstance(distance, (int, float)) and distance > 0:
+                        offer['site_distance_km'] = round(distance / 1000, 3)  # the site reports metres
+                    offers.append(offer)
         elif isinstance(data, str) and '<html' in data.lower():
             # SSR HTML — parse the script[type="application/json"] array
             soup = BeautifulSoup(data, 'html.parser')
@@ -183,6 +187,31 @@ def site_check(html, offers):
         return None
     log.warning('collection stage=site_check state=%s', state)
     return {'status': 'error', 'error': SITE_CHECKS[state], 'page_state': state, 'observed_at': now()}
+
+
+def oson_page_lists_product(data, product_url):
+    """Oson heads every price page "Цены в аптеках"; the product is named by the slug on each pharmacy row."""
+    try:
+        rows = json.loads(data).get('posList') or []
+    except (TypeError, ValueError):
+        return False
+    slug = urlparse(product_url).path.rstrip('/').rsplit('/', 1)[-1]
+    return bool(rows and slug) and all(
+        any(item.get('slug') == slug for item in row.get('productList') or []) for row in rows)
+
+
+ARZON_LIMIT_TEXT = 'Лимит поисков исчерпан'
+ARZON_LIMIT_NOTE = 'Arzon: дневной лимит подбора аптек для этого браузера исчерпан, цены по аптекам появятся завтра'
+_arzon_limit_day = {}
+
+
+def arzon_limit_reached(agent_bus, mark=False):
+    """Arzon allows each browser a number of pharmacy lookups per day; after that every lookup is empty."""
+    key = getattr(agent_bus, 'agent_key', lambda: 'any')()
+    today = datetime.now(timezone.utc).date()
+    if mark:
+        _arzon_limit_day[key] = today
+    return _arzon_limit_day.get(key) == today
 
 
 def has_review_candidate(product, offers):
@@ -261,7 +290,7 @@ async def ai_listing_prices(product, shortlist, details, judge, open_listing, ho
                            'extraction_method': page['extraction_method'] + '+ai_judge'}
 
 
-async def agent_search_oson(agent_bus, product, use_ai=None, judge=None):
+async def agent_search_oson(agent_bus, product, use_ai=None, judge=None, nearby_km=None):
     """Fetch Oson search results through the connected Chrome extension agent.
     If the primary search returns no parseable offers, try AI-generated name variants."""
     from .matching import search_term
@@ -284,10 +313,19 @@ async def agent_search_oson(agent_bus, product, use_ai=None, judge=None):
             listing = exact_product_listing(product, offers, 'osonapteka.uz', product_pages)
         return await listing_prices(listing) if listing else None
 
+    # In a branch run the agent's browser sits in the pharmacy, so the site's own "Ближе ко мне" sort
+    # gives the pharmacies around it with their distance. Extension 1.3.0 clicks it.
+    nearest = None
+    if nearby_km and getattr(agent_bus, 'supports_nearest', lambda: False)():
+        nearest = {'nearest': True, 'radius_m': int(nearby_km * 1000), 'max_pages': 3}
+
     async def listing_prices(listing):
         product_url = listing['url']
         region_ids = [int(x) for x in os.getenv('OSON_REGION_IDS', '25').split(',') if x.strip().isdigit()]
-        result = await agent_bus.fetch_oson_pharmacies(product_url, region_ids)
+        if nearest:
+            result = await agent_bus.fetch_oson_pharmacies(product_url, region_ids, nearest=nearest)
+        else:
+            result = await agent_bus.fetch_oson_pharmacies(product_url, region_ids)
         received = result or {}
         landed = same_product_page(product_url, received.get('url'))
         page_title = received.get('product_name') or ''
@@ -296,6 +334,14 @@ async def agent_search_oson(agent_bus, product, use_ai=None, judge=None):
         if not title_matches and listing.get('ai'):
             # An AI-chosen card keeps its maker note inside the name; the page heading may not repeat it.
             title_matches = same_listing_page(listing['name'], page_title)
+        if nearest and result:
+            keep_sample('oson_pharmacy', received.get('data') or received.get('html') or '')
+            title_matches = oson_page_lists_product(received.get('data'), product_url)
+            log.info('collection stage=nearest site=oson product_id=%s sorted_by_distance=%s pages=%s note=%r',
+                     product.get('id'), received.get('nearest'), received.get('pages'), received.get('nearest_note'))
+            if not received.get('nearest'):
+                # Without the distance sort the page holds the cheapest pharmacies of the whole country.
+                return None
         log.info('collection stage=product_page site=oson product_id=%s response=%s url_matches=%s title_present=%s title_matches=%s',
                  product.get('id'), bool(result), landed, bool(page_title), title_matches)
         if not (landed and title_matches):
@@ -356,7 +402,7 @@ async def agent_search_oson(agent_bus, product, use_ai=None, judge=None):
     shortlist, details = search_candidates_for_review(product, review_candidates, final_url)
     # Oson's price page lists the five cheapest pharmacies in the country and names no product in its
     # heading, so opening it yields nothing a branch can compare with until its "nearby" mode is driven.
-    opener = listing_prices if os.getenv('OSON_OPEN_LISTINGS') == '1' else None
+    opener = listing_prices if nearest or os.getenv('OSON_OPEN_LISTINGS') == '1' else None
     return await ai_listing_prices(product, shortlist, details, judge, opener,
                                    'osonapteka.uz', ('/pos-product/', *product_pages))
 
@@ -391,6 +437,9 @@ def same_product_page(expected, actual):
 def apply_listing_identity(offer, listing):
     offer.update(manufacturer=listing.get('manufacturer', ''), site_id=listing.get('site_id', ''),
                  barcode=listing.get('barcode', ''), identity_verified=True)
+
+
+DISTANCE_LINE = re.compile(r'^(\d[\d ]*(?:[.,]\d+)?)\s*(м|км)$')
 
 
 def parse_arzon_pharmacies(html, product_name, product_url):
@@ -433,10 +482,30 @@ def parse_arzon_pharmacies(html, product_name, product_url):
             pharmacy_name = ''
             for j in range(i - 1, max(i - 10, -1), -1):
                 l = lines[j]
-                if re.match(r'^\d{2}:\d{2}|^\d+\s*[чд]$|^Бронир|^Лучш|^Выбор|^Ближе|^Дешевле|^Открыто|^24\/7|^С бронир|^Ориентир', l):
+                if re.match(r'^\d{2}:\d{2}|^\d+\s*[чд]$|^Бронир|^Лучш|^Выбор|^Ближ|^Дешевле|^Открыто|^24\/7|^С бронир|^Ориентир', l):
+                    continue
+                if DISTANCE_LINE.match(l):
                     continue
                 pharmacy_name = l
                 break
+            # In "Ближе" mode the card states how far the pharmacy is from the browser's location.
+            site_distance = None
+            edge = ('Забронировать', 'Выбрать', 'Полная информация')
+            before = []
+            for j in range(i - 1, max(i - 10, -1), -1):
+                if lines[j] in edge or lines[j].startswith('Адрес:'):
+                    break
+                before.append(lines[j])
+            after = []
+            for j in range(i + 1, min(i + 8, len(lines))):
+                if lines[j] in edge or lines[j].startswith('Адрес:'):
+                    break
+                after.append(lines[j])
+            for line in before + after:
+                if found := DISTANCE_LINE.match(line):
+                    value = float(found[1].replace(',', '.').replace(' ', ''))
+                    site_distance = round(value / 1000 if found[2] == 'м' else value, 3)
+                    break
             # A pharmacy price must follow the exact cart item label.
             product_price = None
             for j in range(i + 1, min(i + 40, len(lines) - 1)):
@@ -456,12 +525,13 @@ def parse_arzon_pharmacies(html, product_name, product_url):
                     url=product_url, observed_at=now(),
                     price_kind='per_pharmacy',
                     location=addr, pharmacy_name=pharmacy_name, pharmacy_address=addr, latitude=lat, longitude=lng,
+                    **({'site_distance_km': site_distance} if site_distance is not None else {}),
                 ))
         i += 1
     return offers
 
 
-async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None):
+async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None, nearby_km=None):
     """Fetch per-pharmacy ArzonApteka prices via Chrome extension.
     Adds the product to cart, loads the pharmacy chooser page, parses pharmacy list, clears cart."""
     from .matching import search_queries
@@ -495,18 +565,34 @@ async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None):
         return [], {'status': 'no_results', 'url': search_url, 'pages': 1}
     product_pages = ('/ru/products/', '/uz/products/', '/products/')
     fetch_failed = []
+    nearest = None
+    if nearby_km and getattr(agent_bus, 'supports_nearest', lambda: False)():
+        nearest = {'nearest': True}
 
     async def listing_prices(listing):
         """The extension adds the listing to the cart and reads the pharmacy chooser page."""
         product_url, product_name = listing['url'], listing['name']
-        result = await agent_bus.fetch_arzon_pharmacies(product_url, region_id)
+        if arzon_limit_reached(agent_bus):
+            return None
+        if nearest:
+            result = await agent_bus.fetch_arzon_pharmacies(product_url, region_id, nearest=nearest)
+        else:
+            result = await agent_bus.fetch_arzon_pharmacies(product_url, region_id)
         if not result or not result.get('html'):
             log.warning('agent arzon_pharmacies: pharmacy fetch failed product_id=%s', product.get('id'))
             fetch_failed.append(product_url)
             return None
         html = result['html']
+        if ARZON_LIMIT_TEXT in html:
+            log.warning('collection stage=site_limit site=arzon agent=%s', getattr(agent_bus, 'agent_key', lambda: 'any')())
+            arzon_limit_reached(agent_bus, mark=True)
+            return None
         offers = parse_arzon_pharmacies(html, product_name, product_url)
         keep_sample('arzon_pharmacy' if offers else 'arzon_pharmacy_empty', html)
+        if nearest:
+            log.info('collection stage=nearest site=arzon product_id=%s sorted_by_distance=%s with_distance=%d of %d',
+                     product.get('id'), result.get('nearest'),
+                     sum('site_distance_km' in o for o in offers), len(offers))
         log.info('collection stage=pharmacy_parse site=arzon product_id=%s html_chars=%d offers=%d',
                  product.get('id'), len(html), len(offers))
         log_html_evidence('arzon', 'pharmacy', html, offers)
@@ -525,7 +611,11 @@ async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None):
         if fetch_failed:
             return [], {'status': 'error', 'error': 'arzon pharmacy page fetch failed'}
     shortlist, details = search_candidates_for_review(product, search_offers, search_url)
-    return await ai_listing_prices(product, shortlist, details, judge, listing_prices, 'arzonapteka.uz', product_pages)
+    offers, details = await ai_listing_prices(product, shortlist, details, judge, listing_prices,
+                                              'arzonapteka.uz', product_pages)
+    if arzon_limit_reached(agent_bus):
+        details = {**details, 'warning': ARZON_LIMIT_NOTE, 'site_limit': True}
+    return offers, details
 
 
 def price_value(text):

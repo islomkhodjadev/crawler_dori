@@ -222,22 +222,37 @@ class AgentBus:
         return await self._send_task({'type': 'fetch', 'url': url, 'site': site}, ws=ws, retries=2)
 
     async def fetch_arzon_pharmacies(self, product_url: str, region_id: int,
-                                     ws=None) -> Optional[dict]:
+                                     ws=None, nearest=None) -> Optional[dict]:
         """Ask extension to: add product to cart, load pharmacy chooser, return HTML, clear cart."""
-        log.info('agent arzon_pharmacies product_url=%.120s region_id=%s', product_url, region_id)
+        log.info('agent arzon_pharmacies product_url=%.120s region_id=%s nearest=%s', product_url, region_id, bool(nearest))
         return await self._send_task(
-            {'type': 'arzon_pharmacies', 'product_url': product_url, 'region_id': region_id},
+            {'type': 'arzon_pharmacies', 'product_url': product_url, 'region_id': region_id, **(nearest or {})},
             timeout=90, ws=ws,
         )
 
     async def fetch_oson_pharmacies(self, product_url: str, region_ids: list,
-                                    ws=None) -> Optional[dict]:
+                                    ws=None, nearest=None) -> Optional[dict]:
         """Ask extension to: set Oson region, fetch product page, return SSR HTML with per-pharmacy prices."""
-        log.info('agent oson_pharmacies product_url=%.120s region_ids=%s', product_url, region_ids)
+        log.info('agent oson_pharmacies product_url=%.120s region_ids=%s nearest=%s', product_url, region_ids, bool(nearest))
         return await self._send_task(
-            {'type': 'oson_pharmacies', 'product_url': product_url, 'region_ids': region_ids},
-            timeout=60, ws=ws,
+            {'type': 'oson_pharmacies', 'product_url': product_url, 'region_ids': region_ids, **(nearest or {})},
+            timeout=90 if nearest else 60, ws=ws,
         )
+
+    @staticmethod
+    def _knows_nearest(info) -> bool:
+        """The sites' own "nearest" sort is clicked by extension 1.3.0 and later."""
+        try:
+            return tuple(int(part) for part in (info.version or '0').split('.')[:2]) >= (1, 3)
+        except ValueError:
+            return False
+
+    def supports_nearest(self, ws=None) -> bool:
+        agents = [self._agents[ws]] if ws in self._agents else list(self._agents.values()) if ws is None else []
+        return bool(agents) and all(self._knows_nearest(info) for info in agents)
+
+    def agent_key(self, ws=None) -> str:
+        return self._agents[ws].id if ws in self._agents else 'any'
 
 
 class PinnedAgentBus:
@@ -256,8 +271,14 @@ class PinnedAgentBus:
     async def fetch(self, url: str, site: str) -> Optional[dict]:
         return await self._bus.fetch(url, site, ws=self._ws)
 
-    async def fetch_arzon_pharmacies(self, product_url: str, region_id: int) -> Optional[dict]:
-        return await self._bus.fetch_arzon_pharmacies(product_url, region_id, ws=self._ws)
+    async def fetch_arzon_pharmacies(self, product_url: str, region_id: int, nearest=None) -> Optional[dict]:
+        return await self._bus.fetch_arzon_pharmacies(product_url, region_id, ws=self._ws, nearest=nearest)
 
-    async def fetch_oson_pharmacies(self, product_url: str, region_ids: list) -> Optional[dict]:
-        return await self._bus.fetch_oson_pharmacies(product_url, region_ids, ws=self._ws)
+    async def fetch_oson_pharmacies(self, product_url: str, region_ids: list, nearest=None) -> Optional[dict]:
+        return await self._bus.fetch_oson_pharmacies(product_url, region_ids, ws=self._ws, nearest=nearest)
+
+    def supports_nearest(self) -> bool:
+        return self._bus.supports_nearest(self._ws)
+
+    def agent_key(self) -> str:
+        return self._bus.agent_key(self._ws)
