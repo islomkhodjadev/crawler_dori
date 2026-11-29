@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import re
+from collections import Counter
 from datetime import datetime, timezone
 from urllib.parse import urlencode, urljoin, urlparse
 from urllib.robotparser import RobotFileParser
@@ -65,8 +66,11 @@ async def _fetch_oson_page(agent_bus, query):
     html = result['html']
     final_url = result.get('url', agent_url)
     offers = parse_oson_jsonld(html, final_url)
+    structured = len(offers)
     if not offers:
         offers = parse_oson_cards(html, final_url)
+    log.info('collection stage=search_parse site=oson query=%r html_chars=%d structured=%d cards=%d',
+             query, len(html), structured, 0 if structured else len(offers))
     return offers, html, final_url
 
 
@@ -141,19 +145,26 @@ async def agent_search_oson(agent_bus, product, use_ai=None):
         return [], {'status': 'error', 'error': 'agent fetch timed out or returned no HTML', 'observed_at': now()}
 
     async def pharmacy_prices(fetched_page):
-        offers, _, final_url = fetched_page
+        offers, _, _ = fetched_page
         listing = exact_product_listing(product, offers, 'osonapteka.uz', ('/product/', '/products/', '/product-', '/ru/product/', '/uz/product/', '/medicine/'))
         if not listing:
             return None
         product_url = listing['url']
         region_ids = [int(x) for x in os.getenv('OSON_REGION_IDS', '25').split(',') if x.strip().isdigit()]
         result = await agent_bus.fetch_oson_pharmacies(product_url, region_ids)
-        if not (result and same_product_page(product_url, result.get('url'))
-                and same_product_label(identity_label(listing['name'], listing.get('manufacturer')),
-                                   identity_label(result.get('product_name') or '', listing.get('manufacturer')))):
-            log.warning('Oson product identity unverified product_id=%s', product.get('id'))
+        received = result or {}
+        landed = same_product_page(product_url, received.get('url'))
+        page_title = received.get('product_name') or ''
+        maker = listing.get('manufacturer')
+        title_matches = same_product_label(identity_label(listing['name'], maker), identity_label(page_title, maker))
+        log.info('collection stage=product_page site=oson product_id=%s response=%s url_matches=%s title_present=%s title_matches=%s',
+                 product.get('id'), bool(result), landed, bool(page_title), title_matches)
+        if not (landed and title_matches):
             return None
-        prices = parse_oson_pharmacies(result.get('data') or result.get('html') or '', listing['name'], product_url)
+        payload = received.get('data') or received.get('html') or ''
+        prices = parse_oson_pharmacies(payload, listing['name'], product_url)
+        log.info('collection stage=pharmacy_parse site=oson product_id=%s format=%s payload_chars=%d offers=%d',
+                 product.get('id'), 'pinia' if received.get('data') else 'html', len(payload), len(prices))
         if prices:
             for offer in prices:
                 apply_listing_identity(offer, listing)
@@ -169,6 +180,7 @@ async def agent_search_oson(agent_bus, product, use_ai=None):
     if use_ai or os.getenv('OPENAI_API_KEY'):
         from .ai import search_term_variants
         variants = await search_term_variants(product, site='oson')
+        log.info('collection stage=ai_search_variants site=oson product_id=%s count=%d', product.get('id'), len(variants))
         seen = {primary_query.casefold()}
         for variant in variants:
             key = variant.casefold()
@@ -187,13 +199,22 @@ async def agent_search_oson(agent_bus, product, use_ai=None):
 
 
 def exact_product_listing(product, offers, host, paths):
+    rejected = Counter()
+    selected = None
     for offer in offers:
         url = urlparse(offer.get('url') or '')
+        if url.scheme != 'https' or url.hostname != host or not url.path.startswith(paths):
+            rejected['invalid product page URL'] += 1
+            continue
         identity = {**offer, 'extraction': None} if offer.get('extraction') == 'visible_card_requires_review' else offer
-        if (url.scheme == 'https' and url.hostname == host and url.path.startswith(paths)
-                and exact_match(product, identity)['status'] == 'accepted'):
-            return offer
-    return None
+        decision = exact_match(product, identity)
+        if decision['status'] == 'accepted':
+            selected = selected or offer
+        else:
+            rejected.update(decision['reasons'])
+    log.info('collection stage=listing_match source=%s product_id=%s candidates=%d selected=%s rejections=%s',
+             host, product.get('id'), len(offers), bool(selected), dict(rejected))
+    return selected
 
 
 def same_product_page(expected, actual):
@@ -293,7 +314,10 @@ async def agent_search_arzon(agent_bus, product, region_id=2114):
         return [], {'status': 'error', 'error': 'arzon search fetch failed'}
 
     # Parse search results to get the product page URL
-    search_offers = parse_arzon(search_result['html'], search_result.get('url', search_url))
+    search_html = search_result['html']
+    search_offers = parse_arzon(search_html, search_result.get('url', search_url))
+    log.info('collection stage=search_parse site=arzon product_id=%s html_chars=%d cards=%d',
+             product.get('id'), len(search_html), len(search_offers))
     if not search_offers:
         return [], {'status': 'no_results', 'url': search_url, 'pages': 1}
 
@@ -308,9 +332,11 @@ async def agent_search_arzon(agent_bus, product, region_id=2114):
         log.warning('agent arzon_pharmacies: pharmacy fetch failed product_id=%s', product.get('id'))
         return [], {'status': 'error', 'error': 'arzon pharmacy page fetch failed'}
 
-    offers = parse_arzon_pharmacies(result['html'], product_name, product_url)
+    html = result['html']
+    offers = parse_arzon_pharmacies(html, product_name, product_url)
+    log.info('collection stage=pharmacy_parse site=arzon product_id=%s html_chars=%d offers=%d',
+             product.get('id'), len(html), len(offers))
     if not offers:
-        log.warning('agent arzon_pharmacies: no pharmacies parsed product_id=%s url=%s', product.get('id'), result.get('url'))
         return [], {'status': 'no_results', 'url': product_url,
                     'warning': 'Цена для точной позиции не подтверждена'}
 

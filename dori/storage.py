@@ -368,11 +368,19 @@ class Store:
         return runs
 
     def save_result(self, run_id, product_id, site, details, offers):
+        from collections import Counter
+        from .logs import get
         from .matching import exact_match
 
         product = self.products([product_id])[0]
-        verified = [(offer, exact_match(product, offer)) for offer in offers]
-        verified = [(offer, decision) for offer, decision in verified if decision['status'] == 'accepted']
+        verified = []
+        rejected = Counter()
+        for offer in offers:
+            decision = exact_match(product, offer)
+            if decision['status'] == 'accepted':
+                verified.append((offer, decision))
+            else:
+                rejected.update(decision['reasons'])
         if details['status'] == 'ok' and not verified:
             details = {**details, 'status': 'no_results', 'warning': 'Точное совпадение не найдено'}
         with self.connect() as db:
@@ -382,6 +390,8 @@ class Store:
                 db.execute('INSERT INTO offers(result_id,data,match_status,score,reasons) VALUES (?,?,?,?,?)',
                            (cursor.lastrowid, json.dumps(offer, ensure_ascii=False), decision['status'],
                             decision['score'], json.dumps(decision['reasons'])))
+        get('storage').info('collection stage=save run_id=%s product_id=%s site=%s status=%s candidates=%d verified=%d rejections=%s',
+                            run_id, product_id, site, details['status'], len(offers), len(verified), dict(rejected))
 
     def review(self, offer_id, status):
         if status not in ('accepted','rejected'):

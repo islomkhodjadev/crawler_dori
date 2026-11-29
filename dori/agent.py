@@ -186,9 +186,14 @@ class AgentBus:
         self._pending[task_id] = (fut, ws)
         info.task_count += 1
         info.last_task_at = time.time()
+        started = time.monotonic()
+        log.info('collection stage=agent_dispatch task_id=%s task_type=%s agent_id=%s version=%s',
+                 task_id, payload.get('type'), info.id, info.version or 'unknown')
         try:
             await ws.send_json(payload)
             result = await asyncio.wait_for(fut, timeout=timeout)
+            log.info('collection stage=agent_reply task_id=%s task_type=%s elapsed_ms=%d has_error=%s',
+                     task_id, payload.get('type'), (time.monotonic() - started) * 1000, 'error' in result)
             if 'error' in result:
                 log.warning('agent task error id=%s: %s', task_id, result['error'])
                 return None
