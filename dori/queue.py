@@ -13,7 +13,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
-from .logs import get
+from .logs import collection_context, get
 
 log = get('queue')
 
@@ -234,43 +234,44 @@ async def queue_worker(pinned_bus, agent_id: str, queue: CrawlQueue, store, run_
         offers: list = []
         details: dict = {}
 
-        try:
-            if site == 'oson' and pinned_bus.connected():
-                offers, details = await agent_search_oson(pinned_bus, product)
-                if offers:
-                    await attach_nearest_branches(offers, store.stores())
-            elif site == 'arzon' and pinned_bus.connected():
-                region_id = int(os.getenv('ARZON_REGION_ID', '2114'))
-                offers, details = await agent_search_arzon(pinned_bus, product, region_id=region_id)
-                if offers:
-                    await attach_nearest_branches(offers, store.stores())
-            else:
-                details = {'status': 'skipped', 'error': f'Agent not connected for {site}',
-                           'observed_at': now()}
-
-            if queue.active_session_id != session_id:
-                break
-            store.save_result(run_id, product_id, site, details, offers)
-            store.update_run(run_id, active_product_id=product_id, active_site=site,
-                             phase=f'Queue: {site} done')
-            queue.complete_task(task_id)
-            log.info('queue task done agent=%s product=%s site=%s status=%s',
-                     agent_id, product_id, site, details.get('status'))
-
-        except asyncio.CancelledError:
-            log.info('queue worker cancelled agent=%s task=%s will retry', agent_id, task_id)
-            raise  # watchdog will reset it to pending after TASK_TIMEOUT
-
-        except Exception as exc:
-            if queue.active_session_id != session_id:
-                break
-            log.exception('queue task error agent=%s product=%s site=%s', agent_id, product_id, site)
-            err_msg = f'{type(exc).__name__}: {str(exc)[:200]}'
-            queue.complete_task(task_id, error=err_msg)
+        with collection_context(run_id, product_id, site):
             try:
-                store.save_result(run_id, product_id, site,
-                                  {'status': 'error', 'error': err_msg, 'observed_at': now()}, [])
-            except Exception:
-                pass
+                if site == 'oson' and pinned_bus.connected():
+                    offers, details = await agent_search_oson(pinned_bus, product)
+                    if offers:
+                        await attach_nearest_branches(offers, store.stores())
+                elif site == 'arzon' and pinned_bus.connected():
+                    region_id = int(os.getenv('ARZON_REGION_ID', '2114'))
+                    offers, details = await agent_search_arzon(pinned_bus, product, region_id=region_id)
+                    if offers:
+                        await attach_nearest_branches(offers, store.stores())
+                else:
+                    details = {'status': 'skipped', 'error': f'Agent not connected for {site}',
+                               'observed_at': now()}
+
+                if queue.active_session_id != session_id:
+                    break
+                store.save_result(run_id, product_id, site, details, offers)
+                store.update_run(run_id, active_product_id=product_id, active_site=site,
+                                 phase=f'Queue: {site} done')
+                queue.complete_task(task_id)
+                log.info('queue task done agent=%s product=%s site=%s status=%s',
+                         agent_id, product_id, site, details.get('status'))
+
+            except asyncio.CancelledError:
+                log.info('queue worker cancelled agent=%s task=%s will retry', agent_id, task_id)
+                raise  # watchdog will reset it to pending after TASK_TIMEOUT
+
+            except Exception as exc:
+                if queue.active_session_id != session_id:
+                    break
+                log.exception('queue task error agent=%s product=%s site=%s', agent_id, product_id, site)
+                err_msg = f'{type(exc).__name__}: {str(exc)[:200]}'
+                queue.complete_task(task_id, error=err_msg)
+                try:
+                    store.save_result(run_id, product_id, site,
+                                      {'status': 'error', 'error': err_msg, 'observed_at': now()}, [])
+                except Exception:
+                    pass
 
     log.info('queue worker finished agent=%s', agent_id)

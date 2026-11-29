@@ -147,3 +147,20 @@ def test_extension_loads_branch_choices_and_saves_setup_without_admin_session(tm
                            headers=extension).status_code == 200
         assert app.state.store.agent_assignments()[agent_id]['store_id'] == 7
         assert client.get('/api/agents', headers=extension).status_code == 401
+
+
+def test_unrelated_branch_can_start_and_waiting_runs_survive_recovery(tmp_path):
+    store = Store(str(tmp_path / 'branch-recovery.sqlite3'))
+    ids = store.import_products([{'name': 'Product', 'invoice_price': 30000}], 'test')
+    products = store.products(ids)
+    branches = [{'store_id': i, 'store_name': str(i), 'use_ai': False} for i in (1, 2)]
+    first, = store.create_branch_runs([(branches[0], products)], ['arzon'])
+    second, = store.create_branch_runs([(branches[1], products)], ['arzon'])
+    with pytest.raises(ValueError, match=f'Run #{first}'):
+        store.create_branch_runs([(branches[0], products)], ['oson'])
+    store.recover()
+    pending = list(store.pending_branch_runs())
+    assert [row[0] for row in pending] == [first, second]
+    assert pending[0][1][0]['invoice_price'] == 30000
+    assert pending[0][2] == ('arzon',)
+    assert pending[0][3]['use_ai'] is False

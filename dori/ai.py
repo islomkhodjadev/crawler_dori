@@ -55,7 +55,7 @@ async def search_term_variants(product, site='oson') -> list[str]:
         f'Focus on the drug/vitamin name and potency, not the brand. '
         f'Return only a JSON array of short strings (each under 40 chars), no explanations.'
     )
-    log.info('search_term_variants request model=%s product=%r', model, product['name'])
+    log.info('collection stage=ai_request task=search_terms site=%s model=%s product_id=%s', site, model, product.get('id'))
     try:
         async with httpx.AsyncClient(timeout=20) as client:
             response = await client.post('https://api.openai.com/v1/chat/completions',
@@ -65,17 +65,17 @@ async def search_term_variants(product, site='oson') -> list[str]:
                       'response_format': {'type': 'json_object'},
                       'max_tokens': 150})
         if response.status_code != 200:
-            log.warning('search_term_variants HTTP %s', response.status_code)
+            log.warning('collection stage=ai_response task=search_terms site=%s status=%s', site, response.status_code)
             return []
         import json as _json
         raw = response.json()['choices'][0]['message']['content']
         parsed = _json.loads(raw)
         variants = parsed if isinstance(parsed, list) else next((v for v in parsed.values() if isinstance(v, list)), [])
         result = [str(v).strip() for v in variants if isinstance(v, str) and v.strip()]
-        log.info('search_term_variants product=%r variants=%s', product['name'], result)
+        log.info('collection stage=ai_response task=search_terms site=%s status=%s variants=%s', site, response.status_code, len(result))
         return result[:3]
     except Exception as exc:
-        log.warning('search_term_variants failed: %s', exc)
+        log.warning('collection stage=ai_response task=search_terms site=%s error_type=%s', site, type(exc).__name__)
         return []
 
 
@@ -115,7 +115,7 @@ def validate_visible_offers(parsed, text, url, site):
         elif candidate.manufacturer and norm(candidate.manufacturer).replace(' ', '') not in normalized:
             reason = 'manufacturer is not literally present in the page text'
         if reason:
-            log.warning('evidence check rejected %s offer %r price=%s: %s', site, candidate.name[:120], candidate.price, reason)
+            log.warning('collection stage=ai_evidence site=%s name=%r price=%s rejected=%s', site, clip(candidate.name, 120), candidate.price, reason)
             continue
         result.append(dict(site=site, site_id='', name=candidate.name, manufacturer=candidate.manufacturer,
                            price=candidate.price, currency='UZS', url=url, observed_at=now(),
@@ -154,8 +154,8 @@ async def analyze_visible_page(text, url, site, screenshot=None):
     if screenshot:
         content.append({'type':'image_url','image_url':{'url':'data:image/jpeg;base64,'+base64.b64encode(screenshot).decode(),'detail':'low'}})
     model=os.getenv('OPENAI_MODEL','gpt-6-astra')
-    log.info('page assessment request site=%s url=%s model=%s text_chars=%d screenshot_bytes=%d',
-             site, url, model, len(text), len(screenshot or b''))
+    log.info('collection stage=ai_request site=%s model=%s text_chars=%d screenshot_bytes=%d',
+             site, model, min(len(text), 24000), len(screenshot or b''))
     log.debug('page text excerpt sent to AI: %s', clip(text, 1500))
     try:
         async with httpx.AsyncClient(timeout=60) as client:
@@ -177,7 +177,7 @@ async def analyze_visible_page(text, url, site, screenshot=None):
                       'response_format':{'type':'json_schema','json_schema':{'name':'pharmacy_page_analysis','strict':True,'schema':response_schema()}}})
         body=response.json() if response.headers.get('content-type','').startswith('application/json') else {}
         usage=body.get('usage',{})
-        log.info('page assessment response site=%s status=%s model=%s finish=%s tokens_in=%s tokens_out=%s',
+        log.info('collection stage=ai_response site=%s status=%s model=%s finish=%s tokens_in=%s tokens_out=%s',
                  site, response.status_code, body.get('model', model),
                  (body.get('choices') or [{}])[0].get('finish_reason'), usage.get('prompt_tokens'), usage.get('completion_tokens'))
         if response.status_code!=200:
@@ -190,7 +190,6 @@ async def analyze_visible_page(text, url, site, screenshot=None):
             raise AIExtractionError(f'OpenAI HTTP {response.status_code} ({code or "request_failed"}). {hint}')
         try:
             raw=body['choices'][0]['message']['content']
-            log.info('page assessment content=%s', clip(raw))
             parsed=PageAnalysis.model_validate_json(raw)
         except (ValueError,KeyError,IndexError,TypeError) as exc:
             log.exception('page assessment returned an invalid structured answer')
@@ -199,8 +198,12 @@ async def analyze_visible_page(text, url, site, screenshot=None):
         log.exception('OpenAI connection failed site=%s', site)
         raise AIExtractionError('OpenAI connection failed: '+type(exc).__name__) from exc
     offers=validate_visible_offers(parsed,text,url,site) if parsed.state=='prices_visible' else []
-    log.info('page assessment result site=%s state=%s proposed=%d validated=%d reason=%r',
-             site, parsed.state, len(parsed.offers), len(offers), parsed.reason[:200])
+    for candidate in parsed.offers[:12]:
+        kept = any(offer['name'] == candidate.name and offer['price'] == candidate.price for offer in offers)
+        log.info('collection stage=ai_offer site=%s name=%r price=%s validated=%s',
+                 site, clip(candidate.name, 180), candidate.price, kept)
+    log.info('collection stage=ai_result site=%s state=%s proposed=%d validated=%d',
+             site, parsed.state, len(parsed.offers), len(offers))
     return {'state':parsed.state,'reason':parsed.reason[:400],'offers':offers,
             'proposed':len(parsed.offers),'validated':len(offers)}
 

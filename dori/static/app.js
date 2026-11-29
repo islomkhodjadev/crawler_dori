@@ -239,8 +239,17 @@ async function checkConnection(site) {
 }
 
 /* ---------- 3. collect ---------- */
+function liveCollection(selectedOnly = false) {
+  const pending = runs.filter(run => ['queued', 'running', 'waiting_for_human'].includes(run.status)
+    && (!selectedOnly || !collectionBranches.size || !run.branch || collectionBranches.has(run.branch.store_id)));
+  return pending.find(run => run.id === currentRun) || pending[0];
+}
+
 function collectBlocker() {
-  if (activeRun) return t('collect.busy');
+  const live = liveCollection(true);
+  if (live) return t('collect.blockedByRun', {id: live.id, branch: live.branch ? ' · ' + live.branch.store_name : ''});
+  const radius = $('#collect-radius');
+  if (collectionBranches.size && (!radius.value || !radius.validity.valid)) return t('area.invalidRadius');
   if (!selected.size) return t('collect.noSelection');
   if (!sites.size) return t('collect.noSites');
   if (!collectionBranches.size && !connectionsReady()) return t('collect.notReady');
@@ -260,7 +269,7 @@ function renderCollect() {
   }).join('');
   const blocker = collectBlocker();
   $('#collect-blocker').textContent = blocker;
-  $('#collect-blocker').hidden = !blocker || activeRun;
+  $('#collect-blocker').hidden = !blocker;
   $('#crawl').disabled = Boolean(blocker);
 }
 function renderStats() {
@@ -309,8 +318,9 @@ function renderRuns() {
   $('#run-select').innerHTML = runs.length
     ? runs.map(r => `<option value="${r.id}" ${r.id === currentRun ? 'selected' : ''}>№${r.id} · ${esc(t('run.' + r.status))} · ${r.branch ? esc(r.branch.store_name) + ' · ' : ''}${esc(when(r.started_at))}</option>`).join('')
     : `<option value="">${esc(t('run.none'))}</option>`;
-  const r = runs.find(x => x.id === currentRun);
-  $('#cancel-run').hidden = !r || !['queued', 'running', 'waiting_for_human'].includes(r.status);
+  const live = liveCollection(true) || liveCollection();
+  $('#cancel-run').hidden = !live;
+  $('#cancel-run').textContent = live ? t('collect.stopRun', {id: live.id}) : t('collect.cancel');
   const query = currentRun ? '?run_id=' + currentRun : '';
   $('#export').href = '/api/export' + query;
   $('#export-xlsx').href = '/api/export/xlsx' + query;
@@ -768,8 +778,10 @@ $('#collect-branch-list').onchange = event => {
   if (!id) return;
   if (event.target.checked) collectionBranches.add(id);
   else collectionBranches.delete(id);
-  $('#crawl').disabled = Boolean(collectBlocker());
+  renderRuns();
+  renderCollect();
 };
+$('#collect-radius').addEventListener('input', renderCollect);
 $('#crawl').onclick = async () => {
   try {
     $('#crawl').disabled = true;
@@ -801,7 +813,21 @@ $('#advice-all').onclick = async () => {
     toast(t('advice.done', {n: done}));
   } catch (x) { toast(x.message); } finally { $('#advice-all').disabled = false; await loadReport(true); }
 };
-$('#cancel-run').onclick = async () => { try { await post(`/api/runs/${currentRun}/cancel`, {}); await refreshRuns(); toast(t('collect.cancelled')); } catch (x) { toast(x.message); } };
+$('#cancel-run').onclick = async () => {
+  const live = liveCollection(true) || liveCollection();
+  if (!live) return;
+  const button = $('#cancel-run');
+  button.disabled = true;
+  try {
+    await post(`/api/runs/${live.id}/cancel`, {});
+    await refreshRuns();
+    toast(t('collect.cancelled'));
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+};
 $('#logout').onclick = async () => { await post('/api/logout', {}); location.assign('/login'); };
 $('#close-dialog').onclick = () => $('#ai-dialog').close();
 $('#browser-close').onclick = closeViewer;

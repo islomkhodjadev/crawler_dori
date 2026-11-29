@@ -251,8 +251,14 @@ class Store:
     def create_branch_runs(self, branches, sites):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            if db.execute("SELECT 1 FROM runs WHERE status IN ('queued','running','waiting_for_human')").fetchone():
-                raise ValueError('A crawl is already queued or running')
+            active = db.execute(
+                "SELECT id, json_extract(branch,'$.store_id') AS store_id FROM runs "
+                "WHERE status IN ('queued','running','waiting_for_human')"
+            ).fetchall()
+            selected = {branch['store_id'] for branch, _ in branches}
+            conflict = next((run for run in active if run['store_id'] is None or run['store_id'] in selected), None)
+            if conflict:
+                raise ValueError(f"Run #{conflict['id']} already covers this collection")
             return [
                 db.execute(
                     'INSERT INTO runs(started_at,status,total,last_activity,phase,sites,branch) VALUES (?,?,?,?,?,?,?)',
@@ -356,7 +362,24 @@ class Store:
 
     def recover(self):
         with self.connect() as db:
-            db.execute("UPDATE runs SET status='interrupted',finished_at=?,active_product_id=NULL,active_site=NULL,phase='Interrupted by restart',error='Process restarted; start a new crawl' WHERE status IN ('queued','running','waiting_for_human')", (now(),))
+            db.execute("UPDATE runs SET status='interrupted',finished_at=?,active_product_id=NULL,active_site=NULL,phase='Interrupted by restart',error='Process restarted; start a new crawl' WHERE status IN ('queued','running','waiting_for_human') AND NOT (status='queued' AND branch IS NOT NULL AND completed=0)", (now(),))
+
+    def pending_branch_runs(self):
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT id,branch,sites FROM runs WHERE status='queued' AND branch IS NOT NULL AND completed=0 ORDER BY id",
+            ).fetchall()
+        for row in rows:
+            branch = json.loads(row['branch'])
+            prices = branch.pop('prices')
+            products = self.products([int(product_id) for product_id in prices])
+            if len(products) != len(prices):
+                self.update_run(row['id'], status='failed', finished_at=now(),
+                                error='Selected products changed while the branch run was waiting')
+                continue
+            for product in products:
+                product['invoice_price'] = prices[str(product['id'])]
+            yield row['id'], products, tuple(json.loads(row['sites'])), branch
 
     def runs(self):
         with self.connect() as db:

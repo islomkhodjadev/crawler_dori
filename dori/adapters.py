@@ -5,6 +5,7 @@ import os
 import re
 from collections import Counter
 from datetime import datetime, timezone
+from html import escape
 from urllib.parse import urlencode, urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
@@ -12,7 +13,7 @@ from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 from .challenge import settle, retry_after_seconds
 from .browser_config import launch_options
-from .logs import get
+from .logs import clip, get
 from .matching import exact_match, identity_label, same_product_label
 from .page_state import classify_text, has_visible_price
 
@@ -56,6 +57,28 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def log_html_evidence(site, page_kind, markup, offers):
+    """Log an HTML projection of extracted product and price evidence only."""
+    excerpts = []
+    for offer in offers[:8]:
+        name = escape(clip(offer.get('name', ''), 180))
+        price = escape(clip(offer.get('price', ''), 30))
+        excerpts.append(f'<article><h3>{name}</h3><p>{price} UZS</p></article>')
+    public_prices = []
+    if markup and page_kind == 'search':
+        soup = BeautifulSoup(markup, 'html.parser')
+        for node in soup.find_all(['span', 'p', 'strong']):
+            if node.find(True):
+                continue
+            value = node.get_text(' ', strip=True)
+            if re.fullmatch(r'(?:от\s*)?\d[\d\s.,]*\s*(?:с[ўу]м|UZS)', value, re.I):
+                public_prices.append(f'<{node.name}>{escape(value[:50])}</{node.name}>')
+                if len(public_prices) == 8:
+                    break
+    log.info('collection stage=html_evidence site=%s page=%s html_chars=%d captured=%d offers=%d price_tags=%r extracted=%r',
+             site, page_kind, len(markup), len(excerpts), len(offers), ''.join(public_prices), ''.join(excerpts))
+
+
 async def _fetch_oson_page(agent_bus, query):
     """Fetch one Oson search page via agent and return (offers, html, final_url) or None on failure."""
     from .oson_cards import parse_oson_cards
@@ -72,6 +95,7 @@ async def _fetch_oson_page(agent_bus, query):
     offers.extend(cards)
     log.info('collection stage=search_parse site=oson query=%r html_chars=%d structured=%d cards=%d',
              query, len(html), structured, len(cards))
+    log_html_evidence('oson', 'search', html, cards)
     return offers, html, final_url
 
 
@@ -169,6 +193,7 @@ async def agent_search_oson(agent_bus, product, use_ai=None):
         prices = parse_oson_pharmacies(payload, listing['name'], product_url)
         log.info('collection stage=pharmacy_parse site=oson product_id=%s format=%s payload_chars=%d offers=%d',
                  product.get('id'), 'pinia' if received.get('data') else 'html', len(payload), len(prices))
+        log_html_evidence('oson', 'pharmacy', received.get('html') or '', prices)
         if prices:
             for offer in prices:
                 apply_listing_identity(offer, listing)
@@ -322,6 +347,7 @@ async def agent_search_arzon(agent_bus, product, region_id=2114):
     search_offers = parse_arzon(search_html, search_result.get('url', search_url))
     log.info('collection stage=search_parse site=arzon product_id=%s html_chars=%d cards=%d',
              product.get('id'), len(search_html), len(search_offers))
+    log_html_evidence('arzon', 'search', search_html, search_offers)
     if not search_offers:
         return [], {'status': 'no_results', 'url': search_url, 'pages': 1}
 
@@ -340,6 +366,7 @@ async def agent_search_arzon(agent_bus, product, region_id=2114):
     offers = parse_arzon_pharmacies(html, product_name, product_url)
     log.info('collection stage=pharmacy_parse site=arzon product_id=%s html_chars=%d offers=%d',
              product.get('id'), len(html), len(offers))
+    log_html_evidence('arzon', 'pharmacy', html, offers)
     if not offers:
         return [], {'status': 'no_results', 'url': product_url,
                     'warning': 'Цена для точной позиции не подтверждена'}

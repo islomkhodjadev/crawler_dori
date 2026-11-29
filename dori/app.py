@@ -75,6 +75,7 @@ def create_app(db_path=None):
     store = Store(db_path)
     tasks = set()
     run_tasks = {}
+    shutting_down = asyncio.Event()
     browsers = BrowserAdmin()
     auth = AdminAuth(store.path)
     agent_bus = AgentBus()
@@ -83,9 +84,13 @@ def create_app(db_path=None):
     @asynccontextmanager
     async def lifespan(app):
         store.recover()
+        shutting_down.clear()
+        for run_id, products, sites, branch in store.pending_branch_runs():
+            start_collection(run_id, products, sites, branch.get('use_ai'), branch)
         watchdog_task = asyncio.create_task(crawl_queue.watchdog())
         tasks.add(watchdog_task)
         yield
+        shutting_down.set()
         for task in tasks:
             task.cancel()
         if tasks:
@@ -190,7 +195,7 @@ def create_app(db_path=None):
 
     def start_collection(run_id, products, sites, use_ai, branch=None):
         task = asyncio.create_task(crawl(store, run_id, products, sites, admin=browsers,
-                                         use_ai=use_ai, agent_bus=agent_bus, branch=branch))
+                                         use_ai=use_ai, agent_bus=agent_bus, branch=branch, shutdown=shutting_down))
         run_tasks[run_id] = task
         tasks.add(task)
         task.add_done_callback(tasks.discard)
@@ -221,7 +226,7 @@ def create_app(db_path=None):
             for store_id in dict.fromkeys(body.store_ids):
                 if store_id not in available:
                     raise HTTPException(404, 'Pharmacy branch not found')
-                branch = {**available[store_id], 'radius_km': body.radius_km}
+                branch = {**available[store_id], 'radius_km': body.radius_km, 'use_ai': use_ai}
                 prices = stock_by_store.get(store_id, {})
                 branch_products = [{**product, 'invoice_price': prices[product['id']]}
                                    for product in products if product['id'] in prices]

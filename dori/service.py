@@ -1,15 +1,16 @@
 import asyncio
 import json
 from .adapters import BrowserCrawler, VerificationRequired, now
-from .logs import get
+from .logs import collection_context, get
 
 log = get('service')
 
 
 async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, use_ai=None, agent_bus=None,
-                branch=None):
+                branch=None, shutdown=None):
     log.info('crawl run=%s start products=%d sites=%s ai=%s', run_id, len(products), list(sites), use_ai)
-    store.update_run(run_id, status='running', sites=json.dumps(list(sites)), phase='Starting browsers')
+    if not branch:
+        store.update_run(run_id, status='running', sites=json.dumps(list(sites)), phase='Starting browsers')
 
     completed_products = 0
     known_locations = store.competitor_locations() if branch else None
@@ -20,58 +21,61 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
         effective_bus = bus if bus is not None else agent_bus
         for product in effective_products:
             for site in sites:
-                store.update_run(run_id, active_product_id=product['id'], active_site=site, phase='Searching and extracting prices')
-                while True:
-                    try:
-                        if admin and site == 'oson' and effective_bus and effective_bus.connected():
-                            from .adapters import agent_search_oson
-                            from .geocode import attach_nearest_branches
-                            offers, details = await agent_search_oson(effective_bus, product, use_ai=use_ai)
-                            if offers and not area:
-                                await attach_nearest_branches(offers, store.stores())
-                        elif admin and site == 'arzon' and effective_bus and effective_bus.connected():
-                            import os
-                            from .adapters import agent_search_arzon
-                            from .geocode import attach_nearest_branches
-                            region_id = int(os.getenv('ARZON_REGION_ID', '2114'))
-                            offers, details = await agent_search_arzon(effective_bus, product, region_id=region_id)
-                            if offers and not area:
-                                await attach_nearest_branches(offers, store.stores())
-                        elif area:
-                            offers, details = [], {'status': 'error', 'error': 'Branch agent disconnected', 'observed_at': now()}
-                        elif admin:
-                            offers, details = await admin.search(site, product, use_ai=use_ai)
-                        else:
-                            offers, details = await browser.search(site, product, use_ai=use_ai)
-                        break
-                    except VerificationRequired as exc:
-                        if admin:
-                            log.warning('run=%s product_id=%s site=%s paused for verification: %s', run_id, product['id'], site, exc)
-                            store.update_run(run_id, status='waiting_for_human', phase='Waiting for website verification', error=f'{site}: {str(exc)[:500]}')
-                            await admin.wait_for_human(site, str(exc))
-                            store.update_run(run_id, status='running', phase='Retrying after verification', error=None)
-                            continue
-                        offers, details = [], {'status':'error','error':str(exc), 'observed_at':now()}
-                        break
-                    except Exception as exc:
-                        offers, details = [], {'status':'error','error':f'{type(exc).__name__}: {str(exc)[:700]}', 'observed_at':now()}
-                        break
-                if area:
-                    from .local_area import mark_local_offers
-                    center, agent_name = area
-                    mark_local_offers(offers, center, branch['radius_km'], agent_name, known_locations)
-                    details.update(search_lat=center[0], search_lng=center[1], search_agent=agent_name,
-                                   radius_km=branch['radius_km'])
-                log.info('result run=%s product_id=%s site=%s status=%s offers=%d', run_id, product['id'], site, details.get('status'), len(offers))
-                store.save_result(run_id, product['id'], site, details, offers)
+                with collection_context(run_id, product['id'], site):
+                    store.update_run(run_id, active_product_id=product['id'], active_site=site, phase='Searching and extracting prices')
+                    while True:
+                        try:
+                            if admin and site == 'oson' and effective_bus and effective_bus.connected():
+                                from .adapters import agent_search_oson
+                                from .geocode import attach_nearest_branches
+                                offers, details = await agent_search_oson(effective_bus, product, use_ai=use_ai)
+                                if offers and not area:
+                                    await attach_nearest_branches(offers, store.stores())
+                            elif admin and site == 'arzon' and effective_bus and effective_bus.connected():
+                                import os
+                                from .adapters import agent_search_arzon
+                                from .geocode import attach_nearest_branches
+                                region_id = int(os.getenv('ARZON_REGION_ID', '2114'))
+                                offers, details = await agent_search_arzon(effective_bus, product, region_id=region_id)
+                                if offers and not area:
+                                    await attach_nearest_branches(offers, store.stores())
+                            elif area:
+                                offers, details = [], {'status': 'error', 'error': 'Branch agent disconnected', 'observed_at': now()}
+                            elif admin:
+                                offers, details = await admin.search(site, product, use_ai=use_ai)
+                            else:
+                                offers, details = await browser.search(site, product, use_ai=use_ai)
+                            break
+                        except VerificationRequired as exc:
+                            if admin:
+                                log.warning('run=%s product_id=%s site=%s paused for verification: %s', run_id, product['id'], site, exc)
+                                store.update_run(run_id, status='waiting_for_human', phase='Waiting for website verification', error=f'{site}: {str(exc)[:500]}')
+                                await admin.wait_for_human(site, str(exc))
+                                store.update_run(run_id, status='running', phase='Retrying after verification', error=None)
+                                continue
+                            offers, details = [], {'status':'error','error':str(exc), 'observed_at':now()}
+                            break
+                        except Exception as exc:
+                            offers, details = [], {'status':'error','error':f'{type(exc).__name__}: {str(exc)[:700]}', 'observed_at':now()}
+                            break
+                    if area:
+                        from .local_area import mark_local_offers
+                        center, agent_name = area
+                        mark_local_offers(offers, center, branch['radius_km'], agent_name, known_locations)
+                        details.update(search_lat=center[0], search_lng=center[1], search_agent=agent_name,
+                                       radius_km=branch['radius_km'])
+                    log.info('result run=%s product_id=%s site=%s status=%s offers=%d', run_id, product['id'], site, details.get('status'), len(offers))
+                    store.save_result(run_id, product['id'], site, details, offers)
             completed_products += 1
             store.update_run(run_id, completed=completed_products, phase='Product completed')
 
+    waiting_for_agent = False
     try:
         if branch:
             from .agent import PinnedAgentBus
             from .local_area import coordinates
 
+            waiting_for_agent = True
             store.update_run(run_id, status='queued', phase='Waiting for branch agents')
             while True:
                 assignments = store.agent_assignments()
@@ -88,6 +92,7 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
                 if workers:
                     break
                 await asyncio.sleep(2)
+            waiting_for_agent = False
             store.update_run(run_id, status='running', phase='Collecting branch prices')
             await asyncio.gather(*[
                 collect(None, products[index::len(workers)], bus, area)
@@ -117,6 +122,8 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
         log.info('crawl run=%s completed', run_id)
         store.update_run(run_id, status='completed', finished_at=now(), error=None, active_product_id=None, active_site=None, phase='Completed')
     except asyncio.CancelledError:
+        if waiting_for_agent and shutdown is not None and shutdown.is_set():
+            raise
         log.warning('crawl run=%s cancelled', run_id)
         store.update_run(run_id, status='interrupted', finished_at=now(), error='Crawl cancelled', active_product_id=None, active_site=None, phase='Cancelled')
         raise

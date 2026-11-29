@@ -1,0 +1,150 @@
+{
+  "uid": "predictor-crawl",
+  "title": "Predictor crawl diagnostics",
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "logs",
+      "title": "Crawl timeline",
+      "datasource": {
+        "type": "loki",
+        "uid": "predictor-loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"predictor\"} |~ \"${scope:raw}\"",
+          "queryType": "range",
+          "datasource": {
+            "type": "loki",
+            "uid": "predictor-loki"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "logs",
+      "title": "Search, matching and pharmacy prices",
+      "datasource": {
+        "type": "loki",
+        "uid": "predictor-loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"predictor\"} |~ \"${scope:raw}\" |~ \"stage=(search_parse|listing_match|product_page|pharmacy_parse|save) \"",
+          "queryType": "range",
+          "datasource": {
+            "type": "loki",
+            "uid": "predictor-loki"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "logs",
+      "title": "HTML evidence",
+      "datasource": {
+        "type": "loki",
+        "uid": "predictor-loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"predictor\"} |~ \"${scope:raw}\" |~ \"stage=(html_evidence) \"",
+          "queryType": "range",
+          "datasource": {
+            "type": "loki",
+            "uid": "predictor-loki"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "logs",
+      "title": "AI extraction and evidence validation",
+      "datasource": {
+        "type": "loki",
+        "uid": "predictor-loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"predictor\"} |~ \"${scope:raw}\" |~ \"stage=(ai_request|ai_response|ai_offer|ai_evidence|ai_result) \"",
+          "queryType": "range",
+          "datasource": {
+            "type": "loki",
+            "uid": "predictor-loki"
+          }
+        }
+      ]
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "scope",
+        "label": "Log regex (run, product, agent)",
+        "type": "textbox",
+        "query": ".*",
+        "current": {
+          "text": ".*",
+          "value": ".*"
+        }
+      }
+    ]
+  }
+}
