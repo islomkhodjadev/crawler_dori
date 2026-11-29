@@ -624,13 +624,14 @@ async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None, nea
     if not search_offers:
         return [], {'status': 'no_results', 'url': search_url, 'pages': 1}
     product_pages = ('/ru/products/', '/uz/products/', '/products/')
-    fetch_failed = []
+    fetch_failed, limit_blocked = [], []
     nearest = nearest_spec(agent_bus, nearby)
 
     async def listing_prices(listing):
         """The extension adds the listing to the cart and reads the pharmacy chooser page."""
         product_url, product_name = listing['url'], listing['name']
         if arzon_limit_reached(agent_bus):
+            limit_blocked.append(product_url)
             return None
         if nearest:
             result = await agent_bus.fetch_arzon_pharmacies(product_url, region_id, nearest=nearest)
@@ -644,6 +645,7 @@ async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None, nea
         if ARZON_LIMIT_TEXT in html:
             log.warning('collection stage=site_limit site=arzon agent=%s', getattr(agent_bus, 'agent_key', lambda: 'any')())
             arzon_limit_reached(agent_bus, mark=True)
+            limit_blocked.append(product_url)
             return None
         offers = parse_arzon_pharmacies(html, product_name, product_url)
         keep_sample('arzon_pharmacy' if offers else 'arzon_pharmacy_empty', html)
@@ -671,7 +673,7 @@ async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None, nea
     shortlist, details = search_candidates_for_review(product, search_offers, search_url)
     offers, details = await ai_listing_prices(product, shortlist, details, judge, listing_prices,
                                               'arzonapteka.uz', product_pages)
-    if arzon_limit_reached(agent_bus):
+    if limit_blocked:
         details = {**details, 'warning': ARZON_LIMIT_NOTE, 'site_limit': True}
     return offers, details
 
