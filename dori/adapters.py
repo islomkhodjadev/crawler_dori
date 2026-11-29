@@ -200,7 +200,54 @@ def search_candidates_for_review(product, offers, url):
     return [], {'status': 'no_results', 'url': url, 'warning': 'Похожие товары не найдены'}
 
 
-async def agent_search_oson(agent_bus, product, use_ai=None):
+OPEN_LABELS = ('exact', 'other_maker')
+
+
+async def ai_listing_prices(product, shortlist, details, judge, open_listing, host, paths):
+    """Let the AI judge the shortlist, then open the listings it names as this item for per-pharmacy prices.
+
+    A search card carries one advertised minimum and no pharmacy, so it cannot enter a nearby comparison.
+    """
+    if not judge or not shortlist:
+        return shortlist, details
+    try:
+        shortlist = await judge(product, shortlist)
+    except Exception as exc:
+        log.warning('collection stage=ai_judge skipped: %s', type(exc).__name__)
+        shortlist = [c for c in shortlist if c.get('rule_review', True)]
+    details = {**details, 'ai_judged': True}
+    if not shortlist:
+        return [], {**details, 'status': 'no_results', 'warning': 'Похожие товары не найдены'}
+
+    def product_page(candidate):
+        url = urlparse(candidate.get('url') or '')
+        return url.scheme == 'https' and url.hostname == host and url.path.startswith(paths)
+    picks = sorted((c for c in shortlist if (c.get('ai') or {}).get('label') in OPEN_LABELS and product_page(c)),
+                   key=lambda c: (OPEN_LABELS.index(c['ai']['label']), -c['ai']['confidence']))
+    limit = int(os.getenv('AI_OPEN_LISTINGS', '2') or 0)
+    opened, offers = {}, []
+    for listing in picks:
+        if len(opened) >= limit:
+            break
+        if listing['url'] in opened:
+            continue
+        result = await open_listing(listing)
+        log.info('collection stage=ai_open_listing source=%s product_id=%s label=%s pharmacy_offers=%d name=%r',
+                 host, product.get('id'), listing['ai']['label'], len(result[0]) if result else 0, clip(listing['name'], 90))
+        if result:
+            for offer in result[0]:
+                offer['ai'] = listing['ai']
+            offers.extend(result[0])
+            opened[listing['url']] = result[1]
+    if not opened:
+        return shortlist, details
+    page = next(iter(opened.values()))
+    rest = [c for c in shortlist if c['url'] not in opened]
+    return offers + rest, {**page, 'ai_judged': True, 'pages': len(opened),
+                           'extraction_method': page['extraction_method'] + '+ai_judge'}
+
+
+async def agent_search_oson(agent_bus, product, use_ai=None, judge=None):
     """Fetch Oson search results through the connected Chrome extension agent.
     If the primary search returns no parseable offers, try AI-generated name variants."""
     from .matching import search_term
@@ -214,14 +261,16 @@ async def agent_search_oson(agent_bus, product, use_ai=None):
     if blocked := site_check(fetched[1], fetched[0]):
         return [], {**blocked, 'url': fetched[2]}
 
+    product_pages = ('/product/', '/products/', '/product-', '/ru/product/', '/uz/product/', '/medicine/')
+
     async def pharmacy_prices(fetched_page):
         offers, _, _ = fetched_page
         listing = exact_product_listing(product, offers, 'osonapteka.uz', ('/pos-product/',))
         if not listing:
-            listing = exact_product_listing(product, offers, 'osonapteka.uz',
-                                            ('/product/', '/products/', '/product-', '/ru/product/', '/uz/product/', '/medicine/'))
-        if not listing:
-            return None
+            listing = exact_product_listing(product, offers, 'osonapteka.uz', product_pages)
+        return await listing_prices(listing) if listing else None
+
+    async def listing_prices(listing):
         product_url = listing['url']
         region_ids = [int(x) for x in os.getenv('OSON_REGION_IDS', '25').split(',') if x.strip().isdigit()]
         result = await agent_bus.fetch_oson_pharmacies(product_url, region_ids)
@@ -284,7 +333,9 @@ async def agent_search_oson(agent_bus, product, use_ai=None):
     _, html, final_url = fetched
     state = classify_text(BeautifulSoup(html, 'html.parser').get_text(' ', strip=True))
     log.info('Oson exact listing not verified product_id=%s page_state=%s', product.get('id'), state)
-    return search_candidates_for_review(product, review_candidates, final_url)
+    shortlist, details = search_candidates_for_review(product, review_candidates, final_url)
+    return await ai_listing_prices(product, shortlist, details, judge, listing_prices,
+                                   'osonapteka.uz', ('/pos-product/', *product_pages))
 
 
 def exact_product_listing(product, offers, host, paths):
@@ -387,7 +438,7 @@ def parse_arzon_pharmacies(html, product_name, product_url):
     return offers
 
 
-async def agent_search_arzon(agent_bus, product, region_id=2114):
+async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None):
     """Fetch per-pharmacy ArzonApteka prices via Chrome extension.
     Adds the product to cart, loads the pharmacy chooser page, parses pharmacy list, clears cart."""
     from .matching import search_queries
@@ -413,34 +464,44 @@ async def agent_search_arzon(agent_bus, product, region_id=2114):
             return [], {**blocked, 'url': url}
         search_offers.extend(found)
         best = exact_product_listing(product, found, 'arzonapteka.uz', ('/ru/products/', '/uz/products/', '/products/'))
-        if best or has_review_candidate(product, search_offers):
+        # With a judge, same-kind listings are enough to stop: the AI picks among them.
+        if best or has_review_candidate(product, search_offers) or (
+                judge and search_candidates_for_review(product, search_offers, '')[0]):
             break
     if not search_offers:
         return [], {'status': 'no_results', 'url': search_url, 'pages': 1}
-    if not best:
-        return search_candidates_for_review(product, search_offers, search_url)
-    product_url, product_name = best['url'], best['name']
+    product_pages = ('/ru/products/', '/uz/products/', '/products/')
+    fetch_failed = []
 
-    # Now ask the extension to do the multi-step pharmacy fetch
-    result = await agent_bus.fetch_arzon_pharmacies(product_url, region_id)
-    if not result or not result.get('html'):
-        log.warning('agent arzon_pharmacies: pharmacy fetch failed product_id=%s', product.get('id'))
-        return [], {'status': 'error', 'error': 'arzon pharmacy page fetch failed'}
+    async def listing_prices(listing):
+        """The extension adds the listing to the cart and reads the pharmacy chooser page."""
+        product_url, product_name = listing['url'], listing['name']
+        result = await agent_bus.fetch_arzon_pharmacies(product_url, region_id)
+        if not result or not result.get('html'):
+            log.warning('agent arzon_pharmacies: pharmacy fetch failed product_id=%s', product.get('id'))
+            fetch_failed.append(product_url)
+            return None
+        html = result['html']
+        offers = parse_arzon_pharmacies(html, product_name, product_url)
+        log.info('collection stage=pharmacy_parse site=arzon product_id=%s html_chars=%d offers=%d',
+                 product.get('id'), len(html), len(offers))
+        log_html_evidence('arzon', 'pharmacy', html, offers)
+        if not offers:
+            return None
+        for offer in offers:
+            apply_listing_identity(offer, listing)
+        log.info('agent arzon_pharmacies: parsed %d pharmacy offers product_id=%s', len(offers), product.get('id'))
+        return offers, {'status': 'ok', 'url': result.get('url', product_url), 'pages': 1,
+                        'extraction_method': 'agent_pharmacy_page',
+                        'scope': f'ArzonApteka per-pharmacy prices (region {region_id})'}
 
-    html = result['html']
-    offers = parse_arzon_pharmacies(html, product_name, product_url)
-    log.info('collection stage=pharmacy_parse site=arzon product_id=%s html_chars=%d offers=%d',
-             product.get('id'), len(html), len(offers))
-    log_html_evidence('arzon', 'pharmacy', html, offers)
-    if not offers:
-        return search_candidates_for_review(product, search_offers, search_url)
-
-    for offer in offers:
-        apply_listing_identity(offer, best)
-    log.info('agent arzon_pharmacies: parsed %d pharmacy offers product_id=%s', len(offers), product.get('id'))
-    return offers, {'status': 'ok', 'url': result.get('url', product_url), 'pages': 1,
-                    'extraction_method': 'agent_pharmacy_page',
-                    'scope': f'ArzonApteka per-pharmacy prices (region {region_id})'}
+    if best:
+        if verified := await listing_prices(best):
+            return verified
+        if fetch_failed:
+            return [], {'status': 'error', 'error': 'arzon pharmacy page fetch failed'}
+    shortlist, details = search_candidates_for_review(product, search_offers, search_url)
+    return await ai_listing_prices(product, shortlist, details, judge, listing_prices, 'arzonapteka.uz', product_pages)
 
 
 def price_value(text):

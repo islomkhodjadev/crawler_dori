@@ -470,13 +470,20 @@ class Store:
             raise ValueError('Choose accepted or rejected')
         with self.connect() as db:
             row = db.execute(
-                'SELECT o.data AS offer, p.data AS product, r.run_id, r.product_id '
+                'SELECT o.data AS offer, o.result_id, p.data AS product, r.run_id, r.product_id '
                 'FROM offers o JOIN results r ON r.id=o.result_id JOIN products p ON p.id=r.product_id WHERE o.id=?',
                 (offer_id,),
             ).fetchone()
             if not row:
                 raise KeyError('Offer not found')
             offer = json.loads(row['offer'])
+            # The AI judged the listing, not each pharmacy: one decision covers every pharmacy row of that listing.
+            siblings = []
+            if offer.get('ai') and offer.get('price_kind') == 'per_pharmacy':
+                for other in db.execute('SELECT id, data FROM offers WHERE result_id=? AND id<>?', (row['result_id'], offer_id)):
+                    data = json.loads(other['data'])
+                    if data.get('url') == offer.get('url') and data.get('price_kind') == 'per_pharmacy' and data.get('ai'):
+                        siblings.append((other['id'], data))
             if status == 'accepted':
                 from .matching import reviewable_match
                 decision = reviewable_match(json.loads(row['product']), offer)
@@ -489,8 +496,15 @@ class Store:
             offer.pop('auto_accepted', None)
             db.execute('DELETE FROM price_advice WHERE run_id=? AND product_id=?',
                        (row['run_id'], row['product_id']))
-            db.execute('UPDATE offers SET match_status=?,reviewed_at=?,data=? WHERE id=?',
-                       (status, now(), json.dumps(offer, ensure_ascii=False), offer_id))
+            for other_id, data in [(offer_id, offer), *siblings]:
+                if other_id != offer_id:
+                    data.pop('auto_accepted', None)
+                    if offer.get('partial_approved'):
+                        data['partial_approved'] = True
+                    else:
+                        data.pop('partial_approved', None)
+                db.execute('UPDATE offers SET match_status=?,reviewed_at=?,data=? WHERE id=?',
+                           (status, now(), json.dumps(data, ensure_ascii=False), other_id))
 
     def save_advice(self, run_id, product_id, advice):
         with self.connect() as db:

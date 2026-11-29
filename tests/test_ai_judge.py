@@ -75,3 +75,47 @@ def test_verification_page_is_an_error_not_an_empty_search():
     blocked = site_check('<html><body><h1>Подтвердите, что вы человек</h1><button>Я не робот</button></body></html>', [])
     assert blocked['status'] == 'error' and blocked['page_state'] == 'human_verification'
     assert site_check('<html><body>Ничего не найдено</body></html>', []) is None
+
+
+def test_ai_named_listing_is_opened_for_nearby_pharmacy_prices(tmp_path, monkeypatch):
+    import json
+    from dori.adapters import agent_search_oson
+    from dori.local_area import mark_local_offers
+
+    store = Store(str(tmp_path / 'db.sqlite3'))
+    pid = store.import_products([PRODUCT], 'test')[0]
+    product = store.products([pid])[0]
+    same, big = 'Шприц инсулиновый Accu-Shot с иглой 1мл U-100 №1', 'Шприц инъекционный 10мл №1'
+    page = URL + 'accu-shot'
+
+    async def search(*args):
+        return [card(same) | {'url': page}, card(big)], '<html></html>', 'https://osonapteka.uz/search'
+
+    async def judge(product, candidates):
+        labels = {same: ('exact', .96), big: ('other_strength_or_form', .99)}
+        for c in candidates:
+            c['ai'] = {'label': labels[c['name']][0], 'confidence': labels[c['name']][1], 'reason': 'тест', 'model': 'fake'}
+        return [c for c in candidates if c['ai']['label'] == 'exact']
+
+    opened = []
+
+    class Agent:
+        async def fetch_oson_pharmacies(self, url, regions):
+            opened.append(url)
+            return {'url': url, 'product_name': same, 'data': json.dumps({'posList': [
+                {'name': 'Рядом', 'address': 'ул. 1', 'minPrice': 450, 'lat': 41.3110, 'lng': 69.2800},
+                {'name': 'Далеко', 'address': 'ул. 2', 'minPrice': 600, 'lat': 41.5000, 'lng': 69.6000}]})}
+
+    monkeypatch.setattr('dori.adapters._fetch_oson_page', search)
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    offers, details = asyncio.run(agent_search_oson(Agent(), product, use_ai=False, judge=judge))
+    assert opened == [page] and details['ai_judged'] and len(offers) == 2
+    mark_local_offers(offers, (41.3111, 69.2797), 3.0, 'Агент')
+    run = store.create_run([product])
+    store.save_result(run, pid, 'oson', details, offers)
+    row = store.report(run)['products'][0]
+    assert {o['pharmacy_name']: (o['match_status'], o['location_status']) for o in row['offers']} == {
+        'Рядом': ('accepted', 'nearby'), 'Далеко': ('accepted', 'outside')}
+    assert row['estimate']['value'] == 450
+    store.review(row['offers'][0]['id'], 'rejected')
+    assert {o['match_status'] for o in store.report(run)['products'][0]['offers']} == {'rejected'}

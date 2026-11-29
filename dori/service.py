@@ -14,6 +14,11 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
         store.update_run(run_id, status='running', sites=json.dumps(list(sites)), phase='Starting browsers')
 
     completed_products = 0
+    judge = None
+    if use_ai is not False:
+        async def judge(product, candidates):
+            from .ai import judge_offers
+            return await judge_offers(store, product, candidates)
     known_locations = store.competitor_locations() if branch else None
 
     async def collect(browser, chunk=None, bus=None, area=None):
@@ -29,7 +34,7 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
                             if admin and site == 'oson' and effective_bus and effective_bus.connected():
                                 from .adapters import agent_search_oson
                                 from .geocode import attach_nearest_branches
-                                offers, details = await agent_search_oson(effective_bus, product, use_ai=use_ai)
+                                offers, details = await agent_search_oson(effective_bus, product, use_ai=use_ai, judge=judge)
                                 if offers and not area:
                                     await attach_nearest_branches(offers, store.stores())
                             elif admin and site == 'arzon' and effective_bus and effective_bus.connected():
@@ -37,7 +42,7 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
                                 from .adapters import agent_search_arzon
                                 from .geocode import attach_nearest_branches
                                 region_id = int(os.getenv('ARZON_REGION_ID', '2114'))
-                                offers, details = await agent_search_arzon(effective_bus, product, region_id=region_id)
+                                offers, details = await agent_search_arzon(effective_bus, product, region_id=region_id, judge=judge)
                                 if offers and not area:
                                     await attach_nearest_branches(offers, store.stores())
                             elif area:
@@ -59,12 +64,11 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
                         except Exception as exc:
                             offers, details = [], {'status':'error','error':f'{type(exc).__name__}: {str(exc)[:700]}', 'observed_at':now()}
                             break
-                    if any(offer.get('review_only') for offer in offers):
+                    if not details.get('ai_judged') and any(offer.get('review_only') for offer in offers):
                         try:
-                            from .ai import judge_offers
-                            if use_ai is False:
+                            if not judge:
                                 raise RuntimeError('AI is switched off for this run')
-                            offers = await judge_offers(store, product, offers)
+                            offers = await judge(product, offers)
                         except Exception as exc:
                             log.warning('collection stage=ai_judge skipped: %s', type(exc).__name__)
                             offers = [o for o in offers if o.get('rule_review', True)]
