@@ -42,7 +42,9 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
                                 import os
                                 from .adapters import agent_search_arzon
                                 from .geocode import attach_nearest_branches
-                                region_id = int(os.getenv('ARZON_REGION_ID', '2114'))
+                                # A branch looks across its whole city (2106 is Arzon's "Город Ташкент"); 2114 is one district.
+                                region_id = int(os.getenv('ARZON_NEAREST_REGION_ID', '2106') if area
+                                                else os.getenv('ARZON_REGION_ID', '2114'))
                                 offers, details = await agent_search_arzon(effective_bus, product, region_id=region_id, judge=judge,
                                                                            nearby=(area[0], branch['radius_km']) if area else None)
                                 if offers and not area:

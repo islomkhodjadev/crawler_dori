@@ -268,7 +268,12 @@ async function handleArzonPharmacies(task) {
       await chrome.scripting.executeScript({
         target: { tabId },
         world: 'MAIN',
-        func: (rid) => { try { localStorage.setItem('arzon.region.v1', String(rid)); } catch(_) {} },
+        func: (rid) => {
+          // The site keeps the chosen region in both places and announces the change.
+          try { localStorage.setItem('arzon.region.v1', String(rid)); } catch(_) {}
+          try { document.cookie = `arzon.region.v1=${rid}; path=/; max-age=31536000; samesite=lax`; } catch(_) {}
+          try { window.dispatchEvent(new Event('arzon:region-change')); } catch(_) {}
+        },
         args: [region_id],
       });
     }
@@ -307,8 +312,8 @@ async function handleArzonPharmacies(task) {
 
     // Step 2: navigate to checkout/pharmacies?start=best_price (sorted by price, no geo needed)
     // A branch run wants the pharmacies around the branch, not the cheapest of the region.
-    await chrome.tabs.update(tabId, { url: 'https://arzonapteka.uz/ru/checkout/pharmacies'
-      + (position ? '' : '?start=best_price') });
+    await chrome.tabs.update(tabId, { url: 'https://arzonapteka.uz/ru/checkout/pharmacies?start='
+      + (position ? 'nearest' : 'best_price') });
     await waitForTabLoad(tabId, PAGE_LOAD_TIMEOUT_MS);
     await sleep(3000);
 
@@ -317,6 +322,16 @@ async function handleArzonPharmacies(task) {
       nearest = await clickButtonByText(tabId, '^Ближе$');
       if (nearest === 'clicked') await sleep(4000);
     }
+    // A card may keep its address and item prices folded under "Полная информация".
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: () => {
+        [...document.querySelectorAll('button')]
+          .filter(b => b.innerText.trim().startsWith('Полная информация')).slice(0, 20).forEach(b => b.click());
+      },
+    });
+    await sleep(800);
 
     // Step 3: read pharmacy list from the SSR page
     const pageResult = await chrome.scripting.executeScript({
