@@ -14,7 +14,7 @@ from playwright.async_api import async_playwright
 from .challenge import settle, retry_after_seconds
 from .browser_config import launch_options
 from .logs import clip, get
-from .matching import exact_match, identity_label, reviewable_match, same_product_label
+from .matching import exact_match, identity_label, related_names, reviewable_match, same_product_label
 from .page_state import classify_text, has_visible_price
 
 log = get('adapters')
@@ -157,6 +157,22 @@ def parse_oson_pharmacies(data, product_name, product_url):
     return offers
 
 
+SITE_CHECKS = {'human_verification': 'Сайт просит подтвердить, что вы человек — откройте сайт в браузере агента и пройдите проверку',
+               'access_blocked': 'Сайт закрыл доступ для браузера агента',
+               'rate_limited': 'Сайт ограничил частоту запросов — повторите позже'}
+
+
+def site_check(html, offers):
+    """A page with no listings that shows a verification or block notice is not an empty search."""
+    if offers:
+        return None
+    state = classify_text(BeautifulSoup(html, 'html.parser').get_text(' ', strip=True))
+    if state not in SITE_CHECKS:
+        return None
+    log.warning('collection stage=site_check state=%s', state)
+    return {'status': 'error', 'error': SITE_CHECKS[state], 'page_state': state, 'observed_at': now()}
+
+
 def has_review_candidate(product, offers):
     return any(reviewable_match(product, {**offer, 'review_only': True})['status'] == 'review' for offer in offers)
 
@@ -170,9 +186,14 @@ def search_candidates_for_review(product, offers, url):
         if not isinstance(price, (int, float)) or not 0 < price < float('inf'):
             continue
         key = (candidate['name'], candidate.get('manufacturer'), price, candidate.get('url'))
-        if key not in seen and reviewable_match(product, candidate)['status'] == 'review':
+        if key in seen:
+            continue
+        # Listings the wording rules pass, plus same-kind items for the AI judge to label.
+        candidate['rule_review'] = reviewable_match(product, candidate)['status'] == 'review'
+        if candidate['rule_review'] or related_names(product, candidate):
             candidates.append(candidate)
             seen.add(key)
+    candidates = sorted(candidates, key=lambda c: not c['rule_review'])[:30]
     if candidates:
         return candidates, {'status': 'ok', 'url': url, 'extraction_method': 'search_candidates',
                             'warning': 'Похожие товары ожидают ручной проверки'}
@@ -190,6 +211,8 @@ async def agent_search_oson(agent_bus, product, use_ai=None):
     if fetched is None:
         log.warning('agent shortcut failed or timed out for oson product_id=%s', product.get('id'))
         return [], {'status': 'error', 'error': 'agent fetch timed out or returned no HTML', 'observed_at': now()}
+    if blocked := site_check(fetched[1], fetched[0]):
+        return [], {**blocked, 'url': fetched[2]}
 
     async def pharmacy_prices(fetched_page):
         offers, _, _ = fetched_page
@@ -249,7 +272,8 @@ async def agent_search_oson(agent_bus, product, use_ai=None):
         if verified := await retry(query):
             return verified
 
-    if use_ai or os.getenv('OPENAI_API_KEY'):
+    # Extra AI-worded searches cost page loads; they are for products nothing was found for.
+    if (use_ai or os.getenv('OPENAI_API_KEY')) and not search_candidates_for_review(product, review_candidates, '')[0]:
         from .ai import search_term_variants
         variants = await search_term_variants(product, site='oson')
         log.info('collection stage=ai_search_variants site=oson product_id=%s count=%d', product.get('id'), len(variants))
@@ -385,6 +409,8 @@ async def agent_search_arzon(agent_bus, product, region_id=2114):
         log.info('collection stage=search_parse site=arzon product_id=%s query=%r html_chars=%d cards=%d',
                  product.get('id'), query, len(search_html), len(found))
         log_html_evidence('arzon', 'search', search_html, found)
+        if not attempt and (blocked := site_check(search_html, found)):
+            return [], {**blocked, 'url': url}
         search_offers.extend(found)
         best = exact_product_listing(product, found, 'arzonapteka.uz', ('/ru/products/', '/uz/products/', '/products/'))
         if best or has_review_candidate(product, search_offers):

@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS pharmacy_stock (
 );
 CREATE INDEX IF NOT EXISTS pharmacy_stock_product ON pharmacy_stock(dori_product_id);
 CREATE INDEX IF NOT EXISTS pharmacy_stock_dorixona ON pharmacy_stock(dorixona_product_id);
+CREATE TABLE IF NOT EXISTS ai_verdicts (
+ pair TEXT PRIMARY KEY, label TEXT NOT NULL, confidence REAL NOT NULL, reason TEXT NOT NULL,
+ model TEXT NOT NULL, created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS price_advice (
  run_id INTEGER NOT NULL, product_id INTEGER NOT NULL, price REAL NOT NULL, low REAL NOT NULL, high REAL NOT NULL,
  reason TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (run_id, product_id)
@@ -390,6 +394,40 @@ class Store:
                 run['branch'] = {key: value for key, value in branch.items() if key != 'prices'}
         return runs
 
+    def ai_verdicts(self, pairs):
+        """Stored AI verdicts for product/listing name pairs, so a pair is judged once."""
+        found = {}
+        with self.connect() as db:
+            for start in range(0, len(pairs), 500):
+                chunk = pairs[start:start + 500]
+                for row in db.execute('SELECT * FROM ai_verdicts WHERE pair IN (' + ','.join('?' * len(chunk)) + ')', chunk):
+                    found[row['pair']] = {'label': row['label'], 'confidence': row['confidence'],
+                                          'reason': row['reason'], 'model': row['model']}
+        return found
+
+    def save_ai_verdicts(self, verdicts):
+        with self.connect() as db:
+            for pair, v in verdicts.items():
+                db.execute('INSERT OR REPLACE INTO ai_verdicts(pair,label,confidence,reason,model,created_at) VALUES (?,?,?,?,?,?)',
+                           (pair, v['label'], v['confidence'], v['reason'], v['model'], now()))
+
+    @staticmethod
+    def _ai_auto_accept(product, offer, decision):
+        """An exact, confident AI verdict needs no click unless the price is far from ours."""
+        verdict = offer.get('ai') or {}
+        try:
+            threshold = float(os.getenv('AI_AUTO_ACCEPT', '0.9'))
+        except ValueError:
+            threshold = 0
+        # Whether another maker's identical item is a valid price comparison is the client's rule.
+        labels = {'exact', 'other_maker'} if os.getenv('AI_ACCEPT_OTHER_MAKER') == '1' else {'exact'}
+        if threshold <= 0 or decision['status'] != 'review' or verdict.get('label') not in labels:
+            return False
+        if (verdict.get('confidence') or 0) < threshold:
+            return False
+        ours, price = product.get('invoice_price'), offer.get('price')
+        return not (ours and price) or ours / 3 <= price <= ours * 3
+
     def save_result(self, run_id, product_id, site, details, offers):
         from collections import Counter
         from .logs import get
@@ -406,13 +444,22 @@ class Store:
                 rejected.update(decision['reasons'])
         if details['status'] == 'ok' and not saved:
             details = {**details, 'status': 'no_results', 'warning': 'Похожие товары не найдены'}
+        auto = 0
         with self.connect() as db:
             cursor = db.execute('INSERT INTO results(run_id,product_id,site,status,details) VALUES (?,?,?,?,?)',
                                 (run_id, product_id, site, details['status'], json.dumps(details)))
             for offer, decision in saved:
-                db.execute('INSERT INTO offers(result_id,data,match_status,score,reasons) VALUES (?,?,?,?,?)',
-                           (cursor.lastrowid, json.dumps(offer, ensure_ascii=False), decision['status'],
-                            decision['score'], json.dumps(decision['reasons'])))
+                status, reviewed_at = decision['status'], None
+                if self._ai_auto_accept(product, offer, decision):
+                    # Stored like a manual approval of a partial match, marked as the AI's.
+                    offer.update(partial_approved=True, auto_accepted='ai')
+                    status, reviewed_at, auto = 'accepted', now(), auto + 1
+                db.execute('INSERT INTO offers(result_id,data,match_status,score,reasons,reviewed_at) VALUES (?,?,?,?,?,?)',
+                           (cursor.lastrowid, json.dumps(offer, ensure_ascii=False), status,
+                            decision['score'], json.dumps(decision['reasons']), reviewed_at))
+        if auto:
+            get('storage').info('collection stage=ai_auto_accept run_id=%s product_id=%s site=%s accepted=%d',
+                                run_id, product_id, site, auto)
         get('storage').info('collection stage=save run_id=%s product_id=%s site=%s status=%s candidates=%d verified=%d review=%d rejections=%s',
                             run_id, product_id, site, details['status'], len(offers),
                             sum(d['status'] == 'accepted' for _, d in saved),
@@ -439,6 +486,7 @@ class Store:
                     offer['partial_approved'] = True
             else:
                 offer.pop('partial_approved', None)
+            offer.pop('auto_accepted', None)
             db.execute('DELETE FROM price_advice WHERE run_id=? AND product_id=?',
                        (row['run_id'], row['product_id']))
             db.execute('UPDATE offers SET match_status=?,reviewed_at=?,data=? WHERE id=?',

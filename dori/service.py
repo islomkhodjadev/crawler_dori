@@ -59,6 +59,15 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
                         except Exception as exc:
                             offers, details = [], {'status':'error','error':f'{type(exc).__name__}: {str(exc)[:700]}', 'observed_at':now()}
                             break
+                    if any(offer.get('review_only') for offer in offers):
+                        try:
+                            from .ai import judge_offers
+                            if use_ai is False:
+                                raise RuntimeError('AI is switched off for this run')
+                            offers = await judge_offers(store, product, offers)
+                        except Exception as exc:
+                            log.warning('collection stage=ai_judge skipped: %s', type(exc).__name__)
+                            offers = [o for o in offers if o.get('rule_review', True)]
                     if area:
                         from .local_area import mark_local_offers
                         center, agent_name = area

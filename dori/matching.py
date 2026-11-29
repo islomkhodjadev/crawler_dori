@@ -51,10 +51,10 @@ def attributes(name, *, strict=False):
     if count:
         s = s[:count.start()] + ' ' + s[count.end():]
     measures = []
-    unitmap = {'мг': ('mg', 1), 'mg': ('mg', 1), 'г': ('mg', 1000), 'g': ('mg',1000),
+    unitmap = {'мг': ('mg', 1), 'mg': ('mg', 1), 'г': ('mg', 1000), 'гр': ('mg', 1000), 'g': ('mg',1000),
                'мкг': ('mg', .001), 'mcg': ('mg', .001), 'µg': ('mg', .001),
                'ме': ('iu', 1), 'iu': ('iu', 1), 'мл': ('ml', 1), 'ml': ('ml',1), '%': ('%',1)}
-    pattern = r'(\d+(?:\.\d+)?)\s*(мкг|mcg|µg|мг|mg|мл|ml|ме|iu|г|g|%)(?![а-яa-z])'
+    pattern = r'(\d+(?:\.\d+)?)\s*(мкг|mcg|µg|мг|mg|мл|ml|ме|iu|гр|г|g|%)(?![а-яa-z])'
     def extract(m):
         unit, factor = unitmap[m[2]]
         measures.append((unit, format((Decimal(m[1]) * Decimal(str(factor))).normalize(), 'f')))
@@ -155,6 +155,24 @@ def _name_words_covered(ours, theirs):
     def covered(small, large):
         return all(any(ratio(w, other) >= 80 for other in large) for w in small)
     return covered(a, b) or covered(b, a)
+
+
+AI_KEEP = {'exact', 'other_maker', 'other_pack', 'unsure'}
+AI_DROP = {'other_strength_or_form', 'different'}
+AI_LABELS = {'exact': 'тот же товар', 'other_maker': 'тот же товар другого производителя',
+             'other_pack': 'тот же товар в другой фасовке', 'unsure': 'недостаточно данных в названии',
+             'other_strength_or_form': 'другая дозировка или форма', 'different': 'другой товар'}
+
+
+def related_names(product, offer):
+    """Loose shortlist test: the listing names the same kind of item, whatever its dose, pack or maker."""
+    def words(name):
+        return [w for w in attributes(name)['brand'].split() if len(w) >= 4 and w.isalpha()]
+    a, b = words(catalog_name(product['name'])), words(offer['name'])
+    if not a or not b:
+        return False
+    return (ratio(a[0], b[0]) >= 80 or any(ratio(a[0], w) >= 85 for w in b[:3])
+            or any(ratio(b[0], w) >= 85 for w in a[:3]))
 
 
 def match(product, offer):
@@ -263,6 +281,13 @@ def reviewable_match(product, offer):
         return decision
     if any(reason in ('barcode differs', 'provided site identifier differs') for reason in decision['reasons']):
         return decision
+    # A stored AI verdict settles what the wording rules cannot; identifiers above still win.
+    label = (offer.get('ai') or {}).get('label')
+    if label in AI_DROP:
+        return {**decision, 'status': 'rejected', 'reasons': [f'AI: {label}']}
+    if label in AI_KEEP:
+        return {**decision, 'status': 'review', 'reasons': [
+            f'AI: {label}', *(['Search price is an advertised minimum'] if offer.get('review_only') else [])]}
     ours = attributes(catalog_name(product['name']))['brand']
     theirs = attributes(offer['name'])['brand']
     shorter, longer = sorted((ours, theirs), key=len)
@@ -408,6 +433,11 @@ def explain(product, offer, status, reasons, score, reviewed=False, current_stat
                 notes.append(f'У вас указан вариант «{only_ours}», на сайте такого обозначения нет — возможно, другой препарат.')
             else:
                 notes.append(f'На сайте указан вариант «{only_theirs}», у вас такого обозначения нет — возможно, другой препарат.')
+        elif reason.startswith('AI: '):
+            verdict = offer.get('ai') or {}
+            notes.append(f'ИИ: {AI_LABELS.get(verdict.get("label"), verdict.get("label"))} '
+                         f'(уверенность {round(float(verdict.get("confidence") or 0) * 100)}%). '
+                         f'{verdict.get("reason", "")}'.strip())
         elif reason == 'Main name matches; verify product and package manually':
             notes.append('Основное название совпадает. Сверьте производителя, дозировку, форму и упаковку перед подтверждением.')
         elif reason == 'Search price is an advertised minimum':
@@ -445,7 +475,9 @@ def explain(product, offer, status, reasons, score, reviewed=False, current_stat
         elif reason.startswith('Page extraction requires review') and not reviewed:
             notes.append('Цена прочитана со страницы автоматически — убедитесь, что цена относится именно к этому товару.')
     labels = {'accepted': 'совпадает', 'review': 'на проверку', 'rejected': 'отклонено'}
-    if reviewed:
+    if reviewed and status == 'accepted' and offer.get('auto_accepted'):
+        notes.insert(0, 'Подтверждено автоматически по решению ИИ; можно отклонить вручную.')
+    elif reviewed:
         notes.insert(0, 'Решение принято вручную: ' + ('подтверждено.' if status == 'accepted' else 'отклонено.'))
     elif current_status and current_status != status:
         notes.insert(0, f'Решение устарело: при сборе — «{labels.get(status, status)}», по текущим правилам — '

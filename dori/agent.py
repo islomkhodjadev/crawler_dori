@@ -170,8 +170,9 @@ class AgentBus:
             log.info('agent removed id=%s total=%d', info.id, len(self._agents))
 
     async def _send_task(self, payload: dict, timeout: int = FETCH_TIMEOUT,
-                         ws=None) -> Optional[dict]:
+                         ws=None, retries: int = 0) -> Optional[dict]:
         """Low-level: send a task to an extension and await its response."""
+        requested_ws = ws
         if not self._agents:
             return None
         if ws is None:
@@ -196,6 +197,11 @@ class AgentBus:
                      task_id, payload.get('type'), (time.monotonic() - started) * 1000, 'error' in result)
             if 'error' in result:
                 log.warning('agent task error id=%s: %s', task_id, result['error'])
+                # Chrome refuses tab changes while a person drags a tab; the same page load works moments later.
+                if retries and 'Tabs cannot be edited' in str(result['error']):
+                    await asyncio.sleep(2)
+                    again = {k: v for k, v in payload.items() if k != 'id'}
+                    return await self._send_task(again, timeout=timeout, ws=requested_ws, retries=retries - 1)
                 return None
             return result
         except asyncio.TimeoutError:
@@ -213,7 +219,7 @@ class AgentBus:
     async def fetch(self, url: str, site: str, ws=None) -> Optional[dict]:
         """Ask a connected extension to fetch url. Returns {html, url, status} or None."""
         log.info('agent fetch site=%s url=%.120s', site, url)
-        return await self._send_task({'type': 'fetch', 'url': url, 'site': site}, ws=ws)
+        return await self._send_task({'type': 'fetch', 'url': url, 'site': site}, ws=ws, retries=2)
 
     async def fetch_arzon_pharmacies(self, product_url: str, region_id: int,
                                      ws=None) -> Optional[dict]:
