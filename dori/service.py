@@ -35,7 +35,7 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
                                 from .adapters import agent_search_oson
                                 from .geocode import attach_nearest_branches
                                 offers, details = await agent_search_oson(effective_bus, product, use_ai=use_ai, judge=judge,
-                                                                          nearby_km=branch['radius_km'] if area else None)
+                                                                          nearby=(area[0], branch['radius_km']) if area else None)
                                 if offers and not area:
                                     await attach_nearest_branches(offers, store.stores())
                             elif admin and site == 'arzon' and effective_bus and effective_bus.connected():
@@ -44,7 +44,7 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
                                 from .geocode import attach_nearest_branches
                                 region_id = int(os.getenv('ARZON_REGION_ID', '2114'))
                                 offers, details = await agent_search_arzon(effective_bus, product, region_id=region_id, judge=judge,
-                                                                           nearby_km=branch['radius_km'] if area else None)
+                                                                           nearby=(area[0], branch['radius_km']) if area else None)
                                 if offers and not area:
                                     await attach_nearest_branches(offers, store.stores())
                             elif area:

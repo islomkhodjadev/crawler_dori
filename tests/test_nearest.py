@@ -46,11 +46,35 @@ def test_arzon_card_distance_is_read_in_nearest_mode():
 def test_only_new_extensions_are_asked_for_nearest():
     bus = AgentBus()
     old, new = object(), object()
-    bus._agents[old] = AgentInfo(id='a', name='old', version='1.2.2')
+    bus._agents[old] = AgentInfo(id='a', name='old', version='1.3.0')
     assert not bus.supports_nearest(old) and not bus.supports_nearest()
     bus._agents.pop(old)
-    bus._agents[new] = AgentInfo(id='b', name='new', version='1.3.0')
+    bus._agents[new] = AgentInfo(id='b', name='new', version='1.3.1')
     assert bus.supports_nearest(new) and bus.supports_nearest()
+
+
+def rendered(state):
+    """A page whose Nuxt payload holds the state the way the site ships it: cells that point at each other."""
+    cells = []
+
+    def add(value):
+        index = len(cells)
+        cells.append(None)
+        if isinstance(value, dict):
+            cells[index] = {key: add(item) for key, item in value.items()}
+        elif isinstance(value, list):
+            cells[index] = [add(item) for item in value]
+        else:
+            cells[index] = value
+        return index
+    add({'data': ['ShallowReactive', {'product-offers': json.loads(state)}]})
+    return f'<html><body><h1>Цены в аптеках</h1><script type="application/json">{json.dumps(cells)}</script></body></html>'
+
+
+def test_rendered_oson_page_yields_its_pharmacy_list():
+    from dori.adapters import oson_offers_state
+    assert json.loads(oson_offers_state(rendered(store()))) == json.loads(store())
+    assert oson_offers_state('<html><body>Подтвердите, что вы человек</body></html>') is None
 
 
 class Agent:
@@ -78,15 +102,42 @@ def test_branch_run_opens_oson_in_nearest_mode(monkeypatch):
 
     class Oson(Agent):
         async def fetch_oson_pharmacies(self, url, regions, nearest=None):
-            self.asked.append(nearest)
-            return {'url': url, 'product_name': 'Цены в аптеках', 'nearest': True, 'pages': 1, 'data': store()}
+            self.asked.append((url, nearest))
+            return {'url': url, 'product_name': 'Цены в аптеках', 'html': rendered(store())}
 
     agent = Oson()
     monkeypatch.setattr('dori.adapters._fetch_oson_page', search)
     monkeypatch.delenv('OPENAI_API_KEY', raising=False)
-    offers, details = asyncio.run(agent_search_oson(agent, PRODUCT, use_ai=False, judge=judge, nearby_km=3.0))
-    assert agent.asked == [{'nearest': True, 'radius_m': 3000, 'max_pages': 3}]
+    offers, details = asyncio.run(agent_search_oson(agent, PRODUCT, use_ai=False, judge=judge,
+                                                    nearby=((41.322628, 69.277426), 3.0)))
+    assert agent.asked == [(PAGE + '?ordering=distance&maxDistance=3000',
+                            {'nearest': True, 'lat': 41.322628, 'lng': 69.277426, 'radius_m': 3000})]
     assert [o['site_distance_km'] for o in offers] == [0.85, 7.4] and all(o['ai']['label'] == 'exact' for o in offers)
+    assert all(o['url'] == PAGE and o['identity_verified'] for o in offers)
+    assert details['extraction_method'] == 'agent_oson_nearest_pharmacies+ai_judge'
+
+
+def test_oson_page_without_the_distance_sort_is_not_used(monkeypatch):
+    card = {'site': 'oson', 'name': NAME, 'manufacturer': '', 'price': 26000.0, 'currency': 'UZS', 'url': PAGE,
+            'price_kind': 'advertised_minimum'}
+
+    async def search(*args):
+        return [card], '<html></html>', 'https://osonapteka.uz/search'
+
+    async def judge(product, candidates):
+        for c in candidates:
+            c['ai'] = {'label': 'exact', 'confidence': .97, 'reason': 'тест', 'model': 'fake'}
+        return candidates
+
+    class Oson(Agent):
+        async def fetch_oson_pharmacies(self, url, regions, nearest=None):
+            return {'url': url, 'html': rendered(store('total'))}
+
+    monkeypatch.setattr('dori.adapters._fetch_oson_page', search)
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    offers, _ = asyncio.run(agent_search_oson(Oson(), PRODUCT, use_ai=False, judge=judge,
+                                              nearby=((41.322628, 69.277426), 3.0)))
+    assert offers and all(o['review_only'] for o in offers)
 
 
 def test_arzon_daily_limit_is_reported_and_not_retried(monkeypatch):
@@ -108,6 +159,6 @@ def test_arzon_daily_limit_is_reported_and_not_retried(monkeypatch):
 
     agent = Arzon()
     for _ in range(2):
-        offers, details = asyncio.run(agent_search_arzon(agent, PRODUCT, judge=judge, nearby_km=3.0))
+        offers, details = asyncio.run(agent_search_arzon(agent, PRODUCT, judge=judge, nearby=((41.32, 69.27), 3.0)))
         assert details.get('site_limit') and offers and all(o['review_only'] for o in offers)
     assert len(agent.asked) == 1 and arzon_limit_reached(agent)

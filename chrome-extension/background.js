@@ -203,15 +203,15 @@ async function handleFetch(task) {
 
 // ------------------------------------------------------------------ nearest pharmacies --
 
-// Both sites sort pharmacies by distance from the browser's location. This browser sits in the
-// branch, so that sort is the branch's own neighbourhood. A background tab cannot show the
-// permission prompt, so location is allowed here for these two pharmacy sites only.
-async function allowSiteLocation() {
-  for (const host of ALLOWED_HOSTS) {
-    try {
-      await chrome.contentSettings.location.set({ primaryPattern: `https://${host}/*`, setting: 'allow' });
-    } catch (_) {}
-  }
+// Both sites sort pharmacies by distance from a position they remember for the browser: Oson in
+// its `coords` cookie, Arzon in localStorage. This browser sits in the branch, so a branch run
+// states the branch's own position there, exactly where each site stores it after its location
+// prompt. No location permission is involved.
+function branchPosition(task) {
+  const lat = Number(task.lat), lng = Number(task.lng);
+  const valid = task.nearest && Number.isFinite(lat) && Number.isFinite(lng)
+    && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && (lat !== 0 || lng !== 0);
+  return valid ? { latitude: lat, longitude: lng } : null;
 }
 
 // Click the first button whose visible text matches; reports whether it was found and already active.
@@ -232,59 +232,6 @@ async function clickButtonByText(tabId, pattern) {
   return result?.[0]?.result || 'missing';
 }
 
-async function readOsonStore(tabId) {
-  const result = await chrome.scripting.executeScript({
-    target: { tabId },
-    world: 'MAIN',
-    func: () => {
-      try {
-        const pinia = document.querySelector('#__nuxt')?.__vue_app__?.config?.globalProperties?.$pinia;
-        const store = pinia?.state?.value?.['PosProductStore'];
-        return store ? JSON.parse(JSON.stringify(store)) : null;
-      } catch (_) { return null; }
-    },
-  });
-  return result?.[0]?.result || null;
-}
-
-async function waitForOsonStore(tabId, ready, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  let store = null;
-  while (Date.now() < deadline) {
-    store = await readOsonStore(tabId);
-    if (store && ready(store)) return store;
-    await sleep(500);
-  }
-  return null;
-}
-
-// Switch the Oson price page to "Ближе ко мне" and collect pages until the radius is passed.
-async function readOsonNearest(tabId, radiusM, maxPages) {
-  const clicked = await clickButtonByText(tabId, '^Ближе ко мне$');
-  if (clicked === 'missing') return { nearest: false, nearest_note: 'sort button not found' };
-  const measured = store => store.ordering === 'distance'
-    && (store.posList || []).some(row => Number(row.distance) > 0);
-  let store = await waitForOsonStore(tabId, measured, 15000);
-  if (!store) {
-    const last = await readOsonStore(tabId);
-    return { nearest: false, nearest_note: `no distances after ${clicked}; ordering=${last?.ordering}` };
-  }
-  const rows = [...store.posList];
-  let pages = 1;
-  while (pages < maxPages && pages < (store.totalPages || 1)) {
-    const farthest = Math.max(...store.posList.map(row => Number(row.distance) || 0));
-    if (radiusM && farthest > radiusM) break;
-    const next = pages + 1;
-    if (await clickButtonByText(tabId, `^${next}$`) === 'missing') break;
-    const turned = await waitForOsonStore(tabId, s => s.currentPage === next && measured(s), 10000);
-    if (!turned) break;
-    store = turned;
-    rows.push(...store.posList);
-    pages = next;
-  }
-  return { nearest: true, pages, data: JSON.stringify({ ...store, posList: rows }) };
-}
-
 // ------------------------------------------------------------------ arzon per-pharmacy prices --
 
 function sameProductPage(expected, actual) {
@@ -298,7 +245,7 @@ async function handleArzonPharmacies(task) {
 
   let tabId = null;
   try {
-    if (task.nearest) await allowSiteLocation();
+    const position = branchPosition(task);
     // Step 0: clear the cart first so leftover items don't pollute the pharmacy page
     const cartTab = await chrome.tabs.create({ url: 'https://arzonapteka.uz/ru/cart', active: false });
     tabId = cartTab.id;
@@ -325,6 +272,19 @@ async function handleArzonPharmacies(task) {
         args: [region_id],
       });
     }
+    if (position) {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: (coordinates) => {
+          try {
+            localStorage.setItem('arzon.browser-position.v1',
+              JSON.stringify({ version: 1, status: 'granted', coordinates }));
+          } catch (_) {}
+        },
+        args: [position],
+      });
+    }
 
     // Click "В корзину" (Add to cart) button
     const addResult = await chrome.scripting.executeScript({
@@ -346,16 +306,16 @@ async function handleArzonPharmacies(task) {
     await sleep(1500);
 
     // Step 2: navigate to checkout/pharmacies?start=best_price (sorted by price, no geo needed)
-    await chrome.tabs.update(tabId, { url: 'https://arzonapteka.uz/ru/checkout/pharmacies?start=best_price' });
+    // A branch run wants the pharmacies around the branch, not the cheapest of the region.
+    await chrome.tabs.update(tabId, { url: 'https://arzonapteka.uz/ru/checkout/pharmacies'
+      + (position ? '' : '?start=best_price') });
     await waitForTabLoad(tabId, PAGE_LOAD_TIMEOUT_MS);
     await sleep(3000);
 
-    // Branch runs want the pharmacies around this browser, not the cheapest of the region.
     let nearest = null;
-    if (task.nearest) {
-      const clicked = await clickButtonByText(tabId, '^Ближе$');
-      nearest = clicked !== 'missing';
-      if (clicked === 'clicked') await sleep(4000);
+    if (position) {
+      nearest = await clickButtonByText(tabId, '^Ближе$');
+      if (nearest === 'clicked') await sleep(4000);
     }
 
     // Step 3: read pharmacy list from the SSR page
@@ -416,7 +376,7 @@ async function handleOsonPharmacies(task) {
   const { id, product_url, region_ids } = task;
   let tabId = null;
   try {
-    if (task.nearest) await allowSiteLocation();
+    const position = branchPosition(task);
     // Open product page; region is set via cookie before load
     const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
     tabId = tab.id;
@@ -430,6 +390,17 @@ async function handleOsonPharmacies(task) {
         value: regionValue,
         domain: '.osonapteka.uz',
         path: '/',
+      }).catch(() => {});
+    }
+
+    if (position) {
+      // The site keeps the position for five minutes; it is renewed with every branch task.
+      await chrome.cookies.set({
+        url: 'https://osonapteka.uz',
+        name: 'coords',
+        value: `${position.latitude},${position.longitude}`,
+        path: '/',
+        expirationDate: Math.floor(Date.now() / 1000) + 300,
       }).catch(() => {});
     }
 
@@ -465,8 +436,13 @@ async function handleOsonPharmacies(task) {
     });
 
     const res = result?.[0]?.result || {};
-    if (task.nearest) {
-      Object.assign(res, await readOsonNearest(tabId, Number(task.radius_m) || 0, Number(task.max_pages) || 3));
+    if (position) {
+      // The rendered page carries the distance-sorted pharmacy list; the server reads it from there.
+      const page = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => ({ html: document.documentElement.outerHTML, url: location.href }),
+      });
+      Object.assign(res, page?.[0]?.result || {}, { data: undefined });
     }
     tasksHandled++;
     setStatus('connected');

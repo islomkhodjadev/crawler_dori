@@ -241,9 +241,9 @@ class AgentBus:
 
     @staticmethod
     def _knows_nearest(info) -> bool:
-        """The sites' own "nearest" sort is clicked by extension 1.3.0 and later."""
+        """Extension 1.3.1 and later can state the branch position to a site and return the rendered page."""
         try:
-            return tuple(int(part) for part in (info.version or '0').split('.')[:2]) >= (1, 3)
+            return tuple(int(part) for part in (info.version or '0').split('.')[:3]) >= (1, 3, 1)
         except ValueError:
             return False
 

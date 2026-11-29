@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Dori Price Agent",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Connects your Chrome to the Dori server so it can read pharmacy prices near this branch through your browser.",
   "permissions": [
     "storage",
@@ -9,8 +9,7 @@
     "alarms",
     "tabs",
     "scripting",
-    "cookies",
-    "contentSettings"
+    "cookies"
   ],
   "host_permissions": [
     "https://predictor.03dorixona.uz/*",

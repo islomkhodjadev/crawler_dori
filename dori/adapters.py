@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from datetime import datetime, timezone
 from html import escape
-from urllib.parse import urlencode, urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
@@ -189,6 +189,45 @@ def site_check(html, offers):
     return {'status': 'error', 'error': SITE_CHECKS[state], 'page_state': state, 'observed_at': now()}
 
 
+def nearest_spec(agent_bus, nearby):
+    """What the agent needs to ask a site for the pharmacies around its branch, or None.
+
+    Both sites sort by distance from a location they remember for the browser (Oson in its `coords`
+    cookie, Arzon in localStorage). The agent sits in the branch, so it states the branch's own position.
+    """
+    center, radius_km = nearby or (None, None)
+    if not center or not radius_km or not getattr(agent_bus, 'supports_nearest', lambda: False)():
+        return None
+    return {'nearest': True, 'lat': round(float(center[0]), 6), 'lng': round(float(center[1]), 6),
+            'radius_m': int(min(50000, max(1000, radius_km * 1000)))}
+
+
+def oson_offers_state(html):
+    """The pharmacy list a rendered Oson price page carries in its Nuxt payload, as plain JSON text."""
+    script = BeautifulSoup(html, 'html.parser').find('script', {'type': 'application/json'})
+    try:
+        cells = json.loads(script.string)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+    def revive(index, depth=0):
+        # Payload cells refer to each other by index; a list starting with a string is a typed wrapper.
+        if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(cells) or depth > 8:
+            return None
+        value = cells[index]
+        if isinstance(value, dict):
+            return {key: revive(ref, depth + 1) for key, ref in value.items()}
+        if isinstance(value, list):
+            if value and isinstance(value[0], str):
+                return revive(value[1], depth + 1) if len(value) > 1 else None
+            return [revive(ref, depth + 1) for ref in value]
+        return value
+    for index, cell in enumerate(cells):
+        if isinstance(cell, dict) and 'posList' in cell and 'ordering' in cell:
+            return json.dumps(revive(index), ensure_ascii=False)
+    return None
+
+
 def oson_page_lists_product(data, product_url):
     """Oson heads every price page "Цены в аптеках"; the product is named by the slug on each pharmacy row."""
     try:
@@ -290,7 +329,7 @@ async def ai_listing_prices(product, shortlist, details, judge, open_listing, ho
                            'extraction_method': page['extraction_method'] + '+ai_judge'}
 
 
-async def agent_search_oson(agent_bus, product, use_ai=None, judge=None, nearby_km=None):
+async def agent_search_oson(agent_bus, product, use_ai=None, judge=None, nearby=None):
     """Fetch Oson search results through the connected Chrome extension agent.
     If the primary search returns no parseable offers, try AI-generated name variants."""
     from .matching import search_term
@@ -313,19 +352,48 @@ async def agent_search_oson(agent_bus, product, use_ai=None, judge=None, nearby_
             listing = exact_product_listing(product, offers, 'osonapteka.uz', product_pages)
         return await listing_prices(listing) if listing else None
 
-    # In a branch run the agent's browser sits in the pharmacy, so the site's own "Ближе ко мне" sort
-    # gives the pharmacies around it with their distance. Extension 1.3.0 clicks it.
-    nearest = None
-    if nearby_km and getattr(agent_bus, 'supports_nearest', lambda: False)():
-        nearest = {'nearest': True, 'radius_m': int(nearby_km * 1000), 'max_pages': 3}
+    nearest = nearest_spec(agent_bus, nearby)
+    region_ids = [int(x) for x in os.getenv('OSON_REGION_IDS', '25').split(',') if x.strip().isdigit()]
+
+    async def nearest_prices(listing):
+        """Read the price page sorted by distance from the branch, page by page, within its radius."""
+        base, _, query = listing['url'].partition('?')
+        kept = [(key, value) for key, value in parse_qsl(query) if key not in ('ordering', 'maxDistance', 'page')]
+        prices, pages = [], 0
+        for page in range(1, int(os.getenv('OSON_NEAREST_PAGES', '3')) + 1):
+            url = base + '?' + urlencode([*kept, ('ordering', 'distance'), ('maxDistance', nearest['radius_m']),
+                                          *([('page', page)] if page > 1 else [])])
+            received = await agent_bus.fetch_oson_pharmacies(url, region_ids, nearest=nearest) or {}
+            state = oson_offers_state(received.get('html') or '')
+            landed = same_product_page(url, received.get('url'))
+            sorted_by_distance = bool(state) and json.loads(state).get('ordering') == 'distance'
+            found = parse_oson_pharmacies(state, listing['name'], listing['url']) if state else []
+            names_product = bool(state) and (not found or oson_page_lists_product(state, base))
+            log.info('collection stage=nearest site=oson product_id=%s page=%d response=%s url_matches=%s '
+                     'sorted_by_distance=%s names_product=%s offers=%d',
+                     product.get('id'), page, bool(received), landed, sorted_by_distance, names_product, len(found))
+            if received.get('html'):
+                keep_sample('oson_pharmacy' if found else 'oson_pharmacy_empty', received['html'])
+            # Without the distance sort the page is the cheapest pharmacies of the whole country.
+            if not (landed and sorted_by_distance and names_product):
+                break
+            prices.extend(o for o in found if 'site_distance_km' in o)
+            pages = page
+            if len(found) < 5 or page >= (json.loads(state).get('totalPages') or 1):
+                break
+        for offer in prices:
+            apply_listing_identity(offer, listing)
+        if prices:
+            return prices, {'status': 'ok', 'url': listing['url'], 'pages': pages,
+                            'extraction_method': 'agent_oson_nearest_pharmacies',
+                            'scope': f'Oson pharmacies within {nearest["radius_m"]} m of the branch'}
+        return None
 
     async def listing_prices(listing):
-        product_url = listing['url']
-        region_ids = [int(x) for x in os.getenv('OSON_REGION_IDS', '25').split(',') if x.strip().isdigit()]
         if nearest:
-            result = await agent_bus.fetch_oson_pharmacies(product_url, region_ids, nearest=nearest)
-        else:
-            result = await agent_bus.fetch_oson_pharmacies(product_url, region_ids)
+            return await nearest_prices(listing)
+        product_url = listing['url']
+        result = await agent_bus.fetch_oson_pharmacies(product_url, region_ids)
         received = result or {}
         landed = same_product_page(product_url, received.get('url'))
         page_title = received.get('product_name') or ''
@@ -334,14 +402,6 @@ async def agent_search_oson(agent_bus, product, use_ai=None, judge=None, nearby_
         if not title_matches and listing.get('ai'):
             # An AI-chosen card keeps its maker note inside the name; the page heading may not repeat it.
             title_matches = same_listing_page(listing['name'], page_title)
-        if nearest and result:
-            keep_sample('oson_pharmacy', received.get('data') or received.get('html') or '')
-            title_matches = oson_page_lists_product(received.get('data'), product_url)
-            log.info('collection stage=nearest site=oson product_id=%s sorted_by_distance=%s pages=%s note=%r',
-                     product.get('id'), received.get('nearest'), received.get('pages'), received.get('nearest_note'))
-            if not received.get('nearest'):
-                # Without the distance sort the page holds the cheapest pharmacies of the whole country.
-                return None
         log.info('collection stage=product_page site=oson product_id=%s response=%s url_matches=%s title_present=%s title_matches=%s',
                  product.get('id'), bool(result), landed, bool(page_title), title_matches)
         if not (landed and title_matches):
@@ -531,7 +591,7 @@ def parse_arzon_pharmacies(html, product_name, product_url):
     return offers
 
 
-async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None, nearby_km=None):
+async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None, nearby=None):
     """Fetch per-pharmacy ArzonApteka prices via Chrome extension.
     Adds the product to cart, loads the pharmacy chooser page, parses pharmacy list, clears cart."""
     from .matching import search_queries
@@ -565,9 +625,7 @@ async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None, nea
         return [], {'status': 'no_results', 'url': search_url, 'pages': 1}
     product_pages = ('/ru/products/', '/uz/products/', '/products/')
     fetch_failed = []
-    nearest = None
-    if nearby_km and getattr(agent_bus, 'supports_nearest', lambda: False)():
-        nearest = {'nearest': True}
+    nearest = nearest_spec(agent_bus, nearby)
 
     async def listing_prices(listing):
         """The extension adds the listing to the cart and reads the pharmacy chooser page."""
