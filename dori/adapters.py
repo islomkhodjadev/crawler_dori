@@ -244,6 +244,11 @@ ARZON_LIMIT_NOTE = 'Arzon: дневной лимит подбора аптек �
 _arzon_limit_day = {}
 
 
+def arzon_limit_shown(html):
+    """The limit dialog is on screen. Every Arzon page carries the same words in its hidden translations."""
+    return ARZON_LIMIT_TEXT in BeautifulSoup(html, 'html.parser').get_text(' ', strip=True)
+
+
 def arzon_limit_reached(agent_bus, mark=False):
     """Arzon allows each browser a number of pharmacy lookups per day; after that every lookup is empty."""
     key = getattr(agent_bus, 'agent_key', lambda: 'any')()
@@ -642,7 +647,7 @@ async def agent_search_arzon(agent_bus, product, region_id=2114, judge=None, nea
             fetch_failed.append(product_url)
             return None
         html = result['html']
-        if ARZON_LIMIT_TEXT in html:
+        if arzon_limit_shown(html):
             log.warning('collection stage=site_limit site=arzon agent=%s', getattr(agent_bus, 'agent_key', lambda: 'any')())
             arzon_limit_reached(agent_bus, mark=True)
             limit_blocked.append(product_url)

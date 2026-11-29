@@ -155,7 +155,7 @@ def test_arzon_daily_limit_is_reported_and_not_retried(monkeypatch):
 
         async def fetch_arzon_pharmacies(self, url, region, nearest=None):
             self.asked.append(url)
-            return {'html': '<p>Лимит поисков исчерпан</p><p>Вы использовали все поиски на сегодня.</p>', 'url': url}
+            return {'html': '<div role="dialog"><h2>Лимит поисков исчерпан</h2><p>Вы использовали все поиски на сегодня.</p></div>', 'url': url}
 
     agent = Arzon()
     for _ in range(2):
@@ -178,3 +178,10 @@ def test_arzon_unfolded_card_as_the_site_renders_it():
     assert [(o['pharmacy_name'], o['price'], o['site_distance_km']) for o in offers] == [
         ('СЕТЬ АПТЕК +03 Ф-Л №13', 235000.0, 0.5), ('Bilol Farm сеть аптек №10 (Универсам)', 60000.0, 4.7)]
     assert offers[0]['pharmacy_address'] == 'г.Ташкент, Юнусабадский р-н, ул. Ш.Рашидова 67'
+
+
+def test_limit_words_in_hidden_translations_are_not_a_limit():
+    from dori.adapters import arzon_limit_shown
+    translations = '<script>self.__next_f.push([1,"{\\"limit\\":{\\"title\\":\\"Лимит поисков исчерпан\\"}}"])</script>'
+    assert not arzon_limit_shown('<html><body><h1>Выбор аптеки</h1><p>Аптека</p>' + translations + '</body></html>')
+    assert arzon_limit_shown('<html><body><div role="dialog"><h2>Лимит поисков исчерпан</h2></div>' + translations + '</body></html>')

@@ -111,6 +111,12 @@ async def crawl(store, run_id, products, sites=('arzon', 'oson'), admin=None, us
                     if center or branch['radius_km'] is None:
                         workers.append((PinnedAgentBus(agent_bus, ws), (center, info.name)))
                         seen.add(info.id)
+                # An agent that cannot ask for the nearest pharmacies would leave its share of products
+                # without nearby prices; when a capable one is connected, it takes the run.
+                capable = [w for w in workers if getattr(w[0], 'supports_nearest', lambda: False)()]
+                if branch['radius_km'] is not None and capable and len(capable) < len(workers):
+                    log.info('crawl run=%s using %d of %d branch agents that support nearest', run_id, len(capable), len(workers))
+                    workers = capable
                 if workers:
                     break
                 await asyncio.sleep(2)
