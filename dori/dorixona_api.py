@@ -29,7 +29,7 @@ async def fetch_stores() -> list[dict]:
 
 
 async def fetch_stock(store_id: int) -> list[dict]:
-    """Return stock for one store: [{product_id, name, qty}, ...]."""
+    """Return stock for one store, including optional manufacturer metadata."""
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         r = await client.get(f'{API_URL}/api/v1/service/stores/{store_id}/stock', headers=_headers())
         if r.status_code == 404:
@@ -73,10 +73,12 @@ def build_import(stores: list[dict], stock_by_store: dict[int, list[dict]]) -> t
         for item in items:
             pid = item['product_id']
             price = item.get('price')
+            manufacturer = item.get('manufacturer')
+            manufacturer = manufacturer.strip() if isinstance(manufacturer, str) else ''
             if pid not in seen:
                 seen[pid] = {
                     'name': item['name'],
-                    'manufacturer': '',
+                    'manufacturer': manufacturer,
                     'invoice_price': None,
                     'barcode': '',
                     'quantity': None,
@@ -84,6 +86,8 @@ def build_import(stores: list[dict], stock_by_store: dict[int, list[dict]]) -> t
                     'sheet': '03Dorixona',
                     'dorixona_product_id': pid,
                 }
+            elif manufacturer and not seen[pid]['manufacturer']:
+                seen[pid]['manufacturer'] = manufacturer
             if price and float(price) > 0:
                 prices_by_pid.setdefault(pid, []).append(float(price))
             pharmacy_stock.append({
