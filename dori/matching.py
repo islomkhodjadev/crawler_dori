@@ -128,7 +128,37 @@ def _variant_modifiers(name: str) -> frozenset:
     return frozenset(m for m in _VARIANT_RE.findall(s))
 
 
+def catalog_name(name):
+    """FOM names may carry a one-digit shelf prefix ("1 ШПРИЦ ...") and known typos; neither is part of the product."""
+    name = re.sub(r'^\d\s+(?=[^\W\d])', '', name.strip())
+    return re.sub(r'АСКВРБИНКА', 'АСКОРБИНКА', name, flags=re.I)
+
+
+def _catalog(product):
+    return {**product, 'name': catalog_name(product['name'])}
+
+
+def _name_words_covered(ours, theirs):
+    """Every real word of the shorter name appears in the other one, tolerating one-letter typos."""
+    def words(brand):
+        return [w for w in brand.split() if len(w) >= 4 and w.isalpha()]
+    def codes(brand):
+        # Designators such as "d3" / "b12" tell apart products that share a head word.
+        return {w for w in brand.split() if len(w) <= 3 and not w.isdigit() and any(c.isdigit() for c in w)}
+    a, b = words(ours), words(theirs)
+    # The head word names the item itself: "Игла для шприц-ручки" is not a "Шприц".
+    if not a or not b or ratio(a[0], b[0]) < 80:
+        return False
+    ca, cb = codes(ours), codes(theirs)
+    if ca and cb and not ca & cb:
+        return False
+    def covered(small, large):
+        return all(any(ratio(w, other) >= 80 for other in large) for w in small)
+    return covered(a, b) or covered(b, a)
+
+
 def match(product, offer):
+    product = _catalog(product)
     a, b = attributes(product['name']), attributes(offer['name'])
     reasons, conflicts, missing = [], [], []
     score = round(ratio(a['brand'], b['brand']) / 100, 3)
@@ -204,6 +234,7 @@ def same_product_label(a, b):
 
 def exact_match(product, offer):
     """Require positive evidence of the same brand, manufacturer and package."""
+    product = _catalog(product)
     decision = match(product, offer)
     if decision['status'] == 'rejected':
         return decision
@@ -232,11 +263,17 @@ def reviewable_match(product, offer):
         return decision
     if any(reason in ('barcode differs', 'provided site identifier differs') for reason in decision['reasons']):
         return decision
-    ours = attributes(product['name'])['brand']
+    ours = attributes(catalog_name(product['name']))['brand']
     theirs = attributes(offer['name'])['brand']
     shorter, longer = sorted((ours, theirs), key=len)
-    if len(shorter) < 3 or (shorter != longer and not longer.startswith(shorter + ' ')):
-        return {**decision, 'status': 'rejected'}
+    prefix = len(shorter) >= 3 and (shorter == longer or longer.startswith(shorter + ' '))
+    if not prefix:
+        # Sites word the same item differently ("ШПРИЦ U-100" / "Шприц инсулиновый"); a person can
+        # still judge it when the words agree and no dosage, pack, form or maker contradicts.
+        conflicts = {'measures differs', 'pack differs', 'forms differs', 'manufacturer differs',
+                     'variant modifier differs'}
+        if conflicts.intersection(decision['reasons']) or not _name_words_covered(ours, theirs):
+            return {**decision, 'status': 'rejected'}
     reasons = decision['reasons'] if decision['status'] == 'rejected' else []
     return {**decision, 'status': 'review', 'reasons': [
         'Main name matches; verify product and package manually', *reasons,
@@ -260,11 +297,9 @@ def search_term(product, site=None):
     if product.get('barcode'):
         return product['barcode']
     # Include brand name + dosage form word so search engines return the right form.
-    name = product['name']
-    # Strip leading rank-prefix digits like "1 ", "2 ", "7 " from internal product names.
-    name = re.sub(r'^\d+\s+', '', name).strip()
-    # Fix common internal spelling errors before searching.
-    name = re.sub(r'АСКВРБИНКА', 'АСКОРБИНКА', name, flags=re.I)
+    name = catalog_name(product['name'])
+    # Pack counts ("N10", "№20Х16") are not searchable words and "N10" would defeat the digit split below.
+    name = re.sub(r'(?:№|\bN)\s*\d+(?:\s*[xх*]\s*\d+)?', ' ', name, flags=re.I).strip()
     FORM_WORDS = r'таб|капс|спрей|крем|гель|капли|сироп|мазь|р-р|раствор|суспензия|суспен|свечи|свеч|порошок|пор|ампул|амп|флак'
     # Find form word position, include it in term
     m_form = re.search(r'\b(' + FORM_WORDS + r')\b', name, re.I)
@@ -273,7 +308,7 @@ def search_term(product, site=None):
         term = name[:m_form.end()].strip(' ,.-')
     else:
         # No form word — split at first standalone digit (not part of a letter+digit token like D3 or Д3)
-        parts = re.split(r'(?<![а-яёА-ЯЁa-zA-Z])\d', name, maxsplit=1)
+        parts = re.split(r'(?<![а-яёА-ЯЁa-zA-Z\d])\d', name, maxsplit=1)
         term = parts[0].strip(' ,.-% ') or name.split()[0]
     if site == 'oson':
         # Oson's search engine maps short Latin-only tokens (e.g. "NOW") to Cyrillic near-matches.
@@ -289,6 +324,23 @@ def search_term(product, site=None):
         if m:
             term = term.rstrip() + m.group(1)
     return term
+
+
+def search_queries(product, site=None):
+    """The main search term, then fallbacks for when it brings nothing usable."""
+    base = search_term(product, site)
+    queries = [base]
+    if product.get('barcode'):
+        return queries
+    words = base.split()
+    if len(words) == 1:
+        # A bare noun ("ШПРИЦ") returns the commonest sizes first; the size narrows it.
+        size = re.search(r'\d+(?:[.,]\d+)?\s*(?:мкг|мг|мл|ме|г|%)(?![а-яёa-z])', catalog_name(product['name']), re.I)
+        if size:
+            queries.append(f'{base} {size[0]}')
+    elif len(words[0]) >= 4:
+        queries.append(words[0])
+    return queries
 
 
 def summarize_matches(offers, sources):
@@ -340,6 +392,7 @@ def _measures(values):
 
 def explain(product, offer, status, reasons, score, reviewed=False, current_status=None):
     """Plain-Russian comment for the reviewer: what matches, what differs, with both values."""
+    product = _catalog(product)
     a, b = attributes(product['name']), attributes(offer['name'])
     ours = (product.get('manufacturer') or '').strip()
     theirs = (offer.get('manufacturer') or '').strip()

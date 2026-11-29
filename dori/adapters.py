@@ -157,6 +157,10 @@ def parse_oson_pharmacies(data, product_name, product_url):
     return offers
 
 
+def has_review_candidate(product, offers):
+    return any(reviewable_match(product, {**offer, 'review_only': True})['status'] == 'review' for offer in offers)
+
+
 def search_candidates_for_review(product, offers, url):
     candidates = []
     seen = set()
@@ -225,21 +229,33 @@ async def agent_search_oson(agent_bus, product, use_ai=None):
     if verified:
         return verified
 
+    seen = {primary_query.casefold()}
+
+    async def retry(query):
+        if query.casefold() in seen:
+            return None
+        seen.add(query.casefold())
+        alternative = await _fetch_oson_page(agent_bus, query)
+        if not alternative:
+            return None
+        review_candidates.extend(alternative[0])
+        return await pharmacy_prices(alternative)
+
+    from .matching import search_queries
+    for query in search_queries(product, site='oson')[1:]:
+        if has_review_candidate(product, review_candidates):
+            break
+        log.info('collection stage=search_fallback site=oson product_id=%s query=%r', product.get('id'), query)
+        if verified := await retry(query):
+            return verified
+
     if use_ai or os.getenv('OPENAI_API_KEY'):
         from .ai import search_term_variants
         variants = await search_term_variants(product, site='oson')
         log.info('collection stage=ai_search_variants site=oson product_id=%s count=%d', product.get('id'), len(variants))
-        seen = {primary_query.casefold()}
         for variant in variants:
-            key = variant.casefold()
-            if key in seen:
-                continue
-            seen.add(key)
-            alternative = await _fetch_oson_page(agent_bus, variant)
-            if alternative:
-                review_candidates.extend(alternative[0])
-                if verified := await pharmacy_prices(alternative):
-                    return verified
+            if verified := await retry(variant):
+                return verified
 
     _, html, final_url = fetched
     state = classify_text(BeautifulSoup(html, 'html.parser').get_text(' ', strip=True))
@@ -350,28 +366,31 @@ def parse_arzon_pharmacies(html, product_name, product_url):
 async def agent_search_arzon(agent_bus, product, region_id=2114):
     """Fetch per-pharmacy ArzonApteka prices via Chrome extension.
     Adds the product to cart, loads the pharmacy chooser page, parses pharmacy list, clears cart."""
-    from .matching import search_term
+    from .matching import search_queries
 
-    # Build the product detail URL — we need the site_id from the search page first
-    # First do a normal agent fetch of the search page to get the product URL
-    query = search_term(product, site='arzon')
-    search_url = 'https://arzonapteka.uz/ru/search?' + urlencode({'q': query})
-    log.info('agent arzon_pharmacies: fetching search page product_id=%s query=%r', product.get('id'), query)
-    search_result = await agent_bus.fetch(search_url, 'arzon')
-    if not search_result or not search_result.get('html'):
-        log.warning('agent arzon_pharmacies: search fetch failed product_id=%s', product.get('id'))
-        return [], {'status': 'error', 'error': 'arzon search fetch failed'}
-
-    # Parse search results to get the product page URL
-    search_html = search_result['html']
-    search_offers = parse_arzon(search_html, search_result.get('url', search_url))
-    log.info('collection stage=search_parse site=arzon product_id=%s html_chars=%d cards=%d',
-             product.get('id'), len(search_html), len(search_offers))
-    log_html_evidence('arzon', 'search', search_html, search_offers)
+    # The product page URL comes from the search page; later queries run only while nothing usable was found.
+    search_offers, best, search_url = [], None, ''
+    for attempt, query in enumerate(search_queries(product, site='arzon')):
+        url = 'https://arzonapteka.uz/ru/search?' + urlencode({'q': query})
+        log.info('agent arzon_pharmacies: fetching search page product_id=%s query=%r', product.get('id'), query)
+        search_result = await agent_bus.fetch(url, 'arzon')
+        if not search_result or not search_result.get('html'):
+            if attempt:
+                break
+            log.warning('agent arzon_pharmacies: search fetch failed product_id=%s', product.get('id'))
+            return [], {'status': 'error', 'error': 'arzon search fetch failed'}
+        search_url = search_url or url
+        search_html = search_result['html']
+        found = parse_arzon(search_html, search_result.get('url', url))
+        log.info('collection stage=search_parse site=arzon product_id=%s query=%r html_chars=%d cards=%d',
+                 product.get('id'), query, len(search_html), len(found))
+        log_html_evidence('arzon', 'search', search_html, found)
+        search_offers.extend(found)
+        best = exact_product_listing(product, found, 'arzonapteka.uz', ('/ru/products/', '/uz/products/', '/products/'))
+        if best or has_review_candidate(product, search_offers):
+            break
     if not search_offers:
         return [], {'status': 'no_results', 'url': search_url, 'pages': 1}
-
-    best = exact_product_listing(product, search_offers, 'arzonapteka.uz', ('/ru/products/', '/uz/products/', '/products/'))
     if not best:
         return search_candidates_for_review(product, search_offers, search_url)
     product_url, product_name = best['url'], best['name']

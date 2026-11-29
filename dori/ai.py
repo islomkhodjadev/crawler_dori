@@ -53,7 +53,7 @@ async def search_term_variants(product, site='oson') -> list[str]:
         f'A pharmacy product is named "{product["name"]}" by manufacturer "{product.get("manufacturer","")}". '
         f'List up to 3 alternative search queries a user might type on a pharmacy website to find this product. '
         f'Focus on the drug/vitamin name and potency, not the brand. '
-        f'Return only a JSON array of short strings (each under 40 chars), no explanations.'
+        f'Return only JSON: {{"queries": ["..."]}} with short strings (each under 40 chars), no explanations.'
     )
     log.info('collection stage=ai_request task=search_terms site=%s model=%s product_id=%s', site, model, product.get('id'))
     try:
@@ -62,10 +62,10 @@ async def search_term_variants(product, site='oson') -> list[str]:
                 headers={'Authorization': 'Bearer ' + key},
                 json={'model': model,
                       'messages': [{'role': 'user', 'content': prompt}],
-                      'response_format': {'type': 'json_object'},
-                      'max_tokens': 150})
+                      'response_format': {'type': 'json_object'}})
         if response.status_code != 200:
-            log.warning('collection stage=ai_response task=search_terms site=%s status=%s', site, response.status_code)
+            log.warning('collection stage=ai_response task=search_terms site=%s status=%s body=%s',
+                        site, response.status_code, clip(response.text, 300))
             return []
         import json as _json
         raw = response.json()['choices'][0]['message']['content']
