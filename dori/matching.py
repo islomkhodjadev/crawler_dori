@@ -152,8 +152,12 @@ def match(product, offer):
             missing.append(f'{key} incomplete')
     # Websites list "distributor (country), manufacturer (country)"; any listed party may match.
     ma = manufacturer_key(product.get('manufacturer') or '')
-    listed = [k for k in (manufacturer_key(part) for part in re.split(r'[,;]', offer.get('manufacturer') or '')) if k]
-    manufacturer_score = max((same_manufacturer(ma, k) for k in listed), default=0) if ma else 0
+    manufacturer = offer.get('manufacturer') or ''
+    listed = [k for k in (manufacturer_key(part) for part in re.split(r'[,;]', manufacturer)) if k]
+    if ma and ma == manufacturer_key(manufacturer):
+        manufacturer_score = 1.0
+    else:
+        manufacturer_score = max((same_manufacturer(ma, k) for k in listed), default=0) if ma else 0
     if ma and listed and manufacturer_score < .78:
         conflicts.append('manufacturer differs')
     elif not ma or not listed:

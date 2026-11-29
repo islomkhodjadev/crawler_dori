@@ -19,3 +19,10 @@ def test_synced_manufacturer_updates_existing_sku_for_exact_matching(tmp_path):
     offer = {'name': sku['name'], 'manufacturer': 'Example Pharma'}
     assert exact_match(item, offer)['status'] == 'accepted'
     assert exact_match(item, {**offer, 'manufacturer': 'Other Pharma'})['status'] == 'rejected'
+
+
+def test_exact_manufacturer_with_multiple_company_name_segments():
+    product = {'name': 'Example 500 mg tab №3', 'manufacturer': 'Pharma North, Manufacturing South, Индия'}
+    assert exact_match(product, dict(product))['status'] == 'accepted'
+    other = {**product, 'manufacturer': 'Pharma North, Индия'}
+    assert exact_match(product, other)['status'] == 'rejected'
