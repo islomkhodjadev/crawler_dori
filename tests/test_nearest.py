@@ -162,3 +162,19 @@ def test_arzon_daily_limit_is_reported_and_not_retried(monkeypatch):
         offers, details = asyncio.run(agent_search_arzon(agent, PRODUCT, judge=judge, nearby=((41.32, 69.27), 3.0)))
         assert details.get('site_limit') and offers and all(o['review_only'] for o in offers)
     assert len(agent.asked) == 1 and arzon_limit_reached(agent)
+
+
+def test_arzon_unfolded_card_as_the_site_renders_it():
+    """Layout taken from the live pharmacy chooser: distance, hours and "updated N мин" sit under the name."""
+    html = ('<div><h3>СЕТЬ АПТЕК +03 Ф-Л №13</h3><span>500 м</span><span>24/7</span><span>58 мин</span>'
+            '<p><b>Адрес:</b> г.Ташкент, Юнусабадский р-н, ул. Ш.Рашидова 67</p><p><b>Ориентир:</b> супемаркет "Korzinka" Ц-5</p>'
+            '<p>Витамин В комплекс натур + Витамин С, №30</p><p>1 шт × 235 000 сўм</p><p>В наличии 1 уп.</p>'
+            '<p>235 000 сўм</p><button>Выбрать</button><button>Свернуть</button></div>'
+            '<div><span>Бронирование</span><h3>Bilol Farm сеть аптек №10 (Универсам)</h3><span>4.7 км</span>'
+            '<span>08:00 – 23:00</span><span>4 мин</span><p><b>Адрес:</b> г.Ташкент, Чиланзарский р-н</p>'
+            '<p>Витамин В комплекс натур + Витамин С, №30</p><p>1 шт × 60 000 сўм</p><p>60 000 сўм</p>'
+            '<button>Забронировать</button></div>')
+    offers = parse_arzon_pharmacies(html, 'Витамин В комплекс натур + Витамин С, №30', 'https://arzonapteka.uz/ru/products/x')
+    assert [(o['pharmacy_name'], o['price'], o['site_distance_km']) for o in offers] == [
+        ('СЕТЬ АПТЕК +03 Ф-Л №13', 235000.0, 0.5), ('Bilol Farm сеть аптек №10 (Универсам)', 60000.0, 4.7)]
+    assert offers[0]['pharmacy_address'] == 'г.Ташкент, Юнусабадский р-н, ул. Ш.Рашидова 67'

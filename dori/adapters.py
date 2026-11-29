@@ -542,7 +542,7 @@ def parse_arzon_pharmacies(html, product_name, product_url):
             pharmacy_name = ''
             for j in range(i - 1, max(i - 10, -1), -1):
                 l = lines[j]
-                if re.match(r'^\d{2}:\d{2}|^\d+\s*[чд]$|^Бронир|^Лучш|^Выбор|^Ближ|^Дешевле|^Открыто|^24\/7|^С бронир|^Ориентир', l):
+                if re.match(r'^\d{2}:\d{2}|^\d+\s*(?:мин|ч|д)\.?$|^Бронир|^Лучш|^Выбор|^Ближ|^Дешевле|^Открыто|^24\/7|^С бронир|^Ориентир|^Реклама', l):
                     continue
                 if DISTANCE_LINE.match(l):
                     continue
