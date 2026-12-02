@@ -419,9 +419,11 @@ class Store:
             threshold = float(os.getenv('AI_AUTO_ACCEPT', '0.9'))
         except ValueError:
             threshold = 0
-        # Whether another maker's identical item is a valid price comparison is the client's rule.
-        labels = {'exact', 'other_maker'} if os.getenv('AI_ACCEPT_OTHER_MAKER') == '1' else {'exact'}
-        if threshold <= 0 or decision['status'] != 'review' or verdict.get('label') not in labels:
+        if threshold <= 0 or decision['status'] != 'review' or verdict.get('label') != 'exact':
+            return False
+        # The manufacturer has to match, so both sides must name one; "УЗБЕКИСТАН" alone proves nothing.
+        from .matching import manufacturer_key, maker_stated
+        if not manufacturer_key(product.get('manufacturer') or '') or not maker_stated(offer):
             return False
         if (verdict.get('confidence') or 0) < threshold:
             return False

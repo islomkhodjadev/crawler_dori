@@ -285,7 +285,7 @@ def search_candidates_for_review(product, offers, url):
     return [], {'status': 'no_results', 'url': url, 'warning': 'Похожие товары не найдены'}
 
 
-OPEN_LABELS = ('exact', 'other_maker')
+OPEN_LABELS = ('exact',)
 
 
 async def ai_listing_prices(product, shortlist, details, judge, open_listing, host, paths):

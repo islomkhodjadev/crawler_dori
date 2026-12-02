@@ -101,7 +101,9 @@ JUDGE_PROMPT = (
     'When our manufacturer is empty or only a country it cannot contradict. A listing may carry its manufacturer inside its name in brackets. '
     'For devices and consumables size is identity (a 1 ml syringe is not a 10 ml syringe). '
     'A flavour, colour or needle gauge that our name does not state does not prevent exact. '
-    'Use exact only when every attribute stated on both sides agrees. '
+    'Use exact only when every attribute stated on both sides agrees, including the pack count and the manufacturer. '
+    'A different count of tablets or capsules in the pack is other_pack, and a different manufacturer is other_maker, '
+    'even when everything else is identical. '
     'confidence is 0..1. reason: one short sentence in Russian naming the deciding attribute. Return one verdict per listing.')
 
 

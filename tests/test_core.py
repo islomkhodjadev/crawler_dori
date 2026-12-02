@@ -148,8 +148,9 @@ def test_partial_match_requires_human_approval(tmp_path):
     store = Store(str(tmp_path / 'db.sqlite3'))
     pid = store.import_products([product()], 'test')[0]
     run = store.create_run([product()])
+    # Only the listing that leaves the dose open is a partial match; another dose is another product.
     store.save_result(run, pid, 'arzon', {'status': 'ok'}, [
-        offer('Тест 2000МЕ капс №30'), offer('Другой 2000МЕ капс №30'),
+        offer('Тест капс. №30'), offer('Тест 2000МЕ капс №30'), offer('Другой 2000МЕ капс №30'),
     ])
     row = store.report(run)['products'][0]
     candidate, = row['offers']

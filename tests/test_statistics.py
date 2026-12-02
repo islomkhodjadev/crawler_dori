@@ -31,7 +31,7 @@ def test_counts_distinguish_products_listings_and_ok_sources(tmp_path):
     data=store.statistics(rid)
     assert data['products']=={'selected':3,'completed':2,'remaining':1,'matched':1,'review_only':1,
                               'completed_without_match':1,'two_source_matches':0}
-    assert data['listings']=={'total':4,'accepted':1,'review':3,'rejected':0}
+    assert data['listings']=={'total':3,'accepted':1,'review':2,'rejected':0}
     assert data['progress_percent']==66.7
     assert data['active']['id']==ids[2] and data['active']['site']=='oson'
     sources={s['site']:s for s in data['sources']}
@@ -60,7 +60,7 @@ def test_empty_statistics_and_run_isolation(tmp_path):
     newer=store.create_run(store.products(ids[:1]),sites=['arzon'])
     assert store.statistics()['run_id']==newer
     assert store.statistics()['listings']['total']==0
-    assert store.statistics(rid)['listings']['total']==4
+    assert store.statistics(rid)['listings']['total']==3
 
 
 def test_old_database_migration_preserves_runs(tmp_path):
@@ -84,10 +84,10 @@ def test_export_keeps_partial_candidates_out_of_confirmed_prices(tmp_path, monke
         assert login.status_code==303
         rid,ids=seed(app.state.store)
         stats=client.get('/api/statistics',params={'run_id':rid}).json()
-        assert stats['listings']['review']==3
+        assert stats['listings']['review']==2
         rows=list(csv.DictReader(io.StringIO(client.get('/api/export',params={'run_id':rid}).text.lstrip('\ufeff'))))
         row=rows[0]
         assert row['oson_price']==''
         assert row['oson_candidates']=='1' and row['oson_review']=='1' and row['oson_accepted']=='0'
         candidate_rows=list(csv.DictReader(io.StringIO(client.get('/api/export/candidates',params={'run_id':rid}).text.lstrip('\ufeff'))))
-        assert len(candidate_rows)==4
+        assert len(candidate_rows)==3

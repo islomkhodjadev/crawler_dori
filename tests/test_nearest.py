@@ -199,7 +199,7 @@ def test_queue_worker_prices_products_around_the_agents_branch(tmp_path, monkeyp
 
     async def oson(bus, product, judge=None, nearby=None, **options):
         seen.update(judge=judge is not None, nearby=nearby)
-        offers = parse_oson_pharmacies(store(), NAME, PAGE)
+        offers = parse_oson_pharmacies(store(), NAME + ' (Berlin-Chemie AG (Германия))', PAGE)
         for offer in offers:
             offer.update(identity_verified=True, price=22000.0,
                          ai={'label': 'exact', 'confidence': .97, 'reason': 'тест', 'model': 'fake'})

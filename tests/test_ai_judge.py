@@ -33,23 +33,28 @@ def collect(tmp_path, monkeypatch, verdicts, cards, calls=None):
     return store, run, product, shortlist
 
 
-def test_ai_verdict_accepts_exact_drops_wrong_size_and_keeps_other_maker(tmp_path, monkeypatch):
-    same = 'Шприц инсулиновый Accu-Shot с иглой 1мл U-100 №1'
+def test_ai_verdict_accepts_exact_and_drops_other_size_maker_and_pack(tmp_path, monkeypatch):
+    same = 'Шприц инсулиновый с иглой 1мл U-100 №1 (Pharma Choice (Индия))'
     big = 'Шприц инъекционный 10мл №1'
-    other = 'Шприц инсулиновый 1мл №1'
+    other = 'Шприц инсулиновый 1мл №1 (Makro Farm Andijan (Узбекистан))'
+    box = 'Шприц инсулиновый с иглой 1мл U-100 №100 (Pharma Choice (Индия))'
     store, run, _, _ = collect(tmp_path, monkeypatch, {
-        same: ('exact', .95), big: ('other_strength_or_form', .99), other: ('other_maker', .8),
-    }, [card(same), card(big), card(other, maker='Makro Farm')])
+        same: ('exact', .95), big: ('other_strength_or_form', .99), other: ('other_maker', .97), box: ('other_pack', .97),
+    }, [card(same), card(big), card(other), card(box)])
     row = store.report(run)['products'][0]
-    statuses = {o['name']: o['match_status'] for o in row['offers']}
-    assert statuses == {same: 'accepted', other: 'review'}
+    assert {o['name']: o['match_status'] for o in row['offers']} == {same: 'accepted'}
     assert row['estimate']['value'] == 500.0
-    accepted = next(o for o in row['offers'] if o['name'] == same)
-    assert 'автоматически' in accepted['comment'] and 'ИИ' in accepted['comment']
+    assert 'автоматически' in row['offers'][0]['comment'] and 'ИИ' in row['offers'][0]['comment']
+
+
+def test_exact_verdict_is_not_auto_accepted_without_a_named_manufacturer(tmp_path, monkeypatch):
+    nameless = 'Шприц инсулиновый с иглой 1мл U-100 №1'
+    store, run, _, _ = collect(tmp_path, monkeypatch, {nameless: ('exact', .97)}, [card(nameless)])
+    assert [o['match_status'] for o in store.report(run)['products'][0]['offers']] == ['review']
 
 
 def test_exact_verdict_with_far_price_or_low_confidence_waits_for_a_person(tmp_path, monkeypatch):
-    far, shaky = 'Шприц инсулиновый с иглой 1мл U-100 №1', 'Шприц инсулиновый 1мл U-100 №1'
+    far, shaky = 'Шприц инсулиновый с иглой 1мл U-100 №1 (Pharma Choice)', 'Шприц инсулиновый 1мл U-100 №1 (Pharma Choice)'
     store, run, _, _ = collect(tmp_path, monkeypatch, {far: ('exact', .97), shaky: ('exact', .6)},
                                [card(far, price=9000.0), card(shaky)])
     assert {o['match_status'] for o in store.report(run)['products'][0]['offers']} == {'review'}
@@ -85,7 +90,7 @@ def test_ai_named_listing_is_opened_for_nearby_pharmacy_prices(tmp_path, monkeyp
     store = Store(str(tmp_path / 'db.sqlite3'))
     pid = store.import_products([PRODUCT], 'test')[0]
     product = store.products([pid])[0]
-    same, big = 'Шприц инсулиновый Accu-Shot с иглой 1мл U-100 №1', 'Шприц инъекционный 10мл №1'
+    same, big = 'Шприц инсулиновый с иглой 1мл U-100 №1 (Pharma Choice (Индия))', 'Шприц инъекционный 10мл №1'
     page = URL + 'accu-shot'
 
     async def search(*args):
@@ -102,7 +107,7 @@ def test_ai_named_listing_is_opened_for_nearby_pharmacy_prices(tmp_path, monkeyp
     class Agent:
         async def fetch_oson_pharmacies(self, url, regions):
             opened.append(url)
-            return {'url': url, 'product_name': same, 'data': json.dumps({'posList': [
+            return {'url': url, 'product_name': 'Шприц инсулиновый с иглой 1мл U-100 №1', 'data': json.dumps({'posList': [
                 {'name': 'Рядом', 'address': 'ул. 1', 'minPrice': 450, 'lat': 41.3110, 'lng': 69.2800},
                 {'name': 'Далеко', 'address': 'ул. 2', 'minPrice': 600, 'lat': 41.5000, 'lng': 69.6000}]})}
 

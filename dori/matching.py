@@ -157,8 +157,11 @@ def _name_words_covered(ours, theirs):
     return covered(a, b) or covered(b, a)
 
 
-AI_KEEP = {'exact', 'other_maker', 'other_pack', 'unsure'}
-AI_DROP = {'other_strength_or_form', 'different'}
+# A competitor price counts only for the same pack of the same manufacturer; anything else is not shown.
+AI_KEEP = {'exact', 'unsure'}
+AI_DROP = {'other_maker', 'other_pack', 'other_strength_or_form', 'different'}
+HARD_CONFLICTS = {'pack differs', 'manufacturer differs', 'measures differs', 'forms differs',
+                  'variant modifier differs'}
 AI_LABELS = {'exact': 'тот же товар', 'other_maker': 'тот же товар другого производителя',
              'other_pack': 'тот же товар в другой фасовке', 'unsure': 'недостаточно данных в названии',
              'other_strength_or_form': 'другая дозировка или форма', 'different': 'другой товар'}
@@ -244,6 +247,11 @@ def identity_label(name, manufacturer):
     return name
 
 
+def maker_stated(record):
+    """A real manufacturer name is given, in its own field or as the bracketed note sites put after a title."""
+    return bool(manufacturer_key(record.get('manufacturer') or '')) or strip_annotation(record['name']) != record['name'].strip()
+
+
 def strip_annotation(name):
     """Drop trailing bracketed notes ("(Maker (Country), Maker ООО (Country))") that sites append to a title."""
     name = name.strip()
@@ -315,13 +323,13 @@ def reviewable_match(product, offer):
     theirs = attributes(offer['name'])['brand']
     shorter, longer = sorted((ours, theirs), key=len)
     prefix = len(shorter) >= 3 and (shorter == longer or longer.startswith(shorter + ' '))
-    if not prefix:
-        # Sites word the same item differently ("ШПРИЦ U-100" / "Шприц инсулиновый"); a person can
-        # still judge it when the words agree and no dosage, pack, form or maker contradicts.
-        conflicts = {'measures differs', 'pack differs', 'forms differs', 'manufacturer differs',
-                     'variant modifier differs'}
-        if conflicts.intersection(decision['reasons']) or not _name_words_covered(ours, theirs):
-            return {**decision, 'status': 'rejected'}
+    # A stated pack, dose, form or maker that contradicts ours makes it another product, however alike the name.
+    if HARD_CONFLICTS.intersection(decision['reasons']):
+        return {**decision, 'status': 'rejected'}
+    # Sites word the same item differently ("ШПРИЦ U-100" / "Шприц инсулиновый"); a person can
+    # still judge it when the words agree.
+    if not prefix and not _name_words_covered(ours, theirs):
+        return {**decision, 'status': 'rejected'}
     reasons = decision['reasons'] if decision['status'] == 'rejected' else []
     return {**decision, 'status': 'review', 'reasons': [
         'Main name matches; verify product and package manually', *reasons,
