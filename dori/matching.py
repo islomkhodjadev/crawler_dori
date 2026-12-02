@@ -317,6 +317,10 @@ def reviewable_match(product, offer):
     if label in AI_DROP:
         return {**decision, 'status': 'rejected', 'reasons': [f'AI: {label}']}
     if label in AI_KEEP:
+        # "Unsure" means the AI could not settle some attribute; a pack or maker the rules see contradicting
+        # still makes it another product. An exact verdict stands: the AI reads makers across alphabets.
+        if label != 'exact' and HARD_CONFLICTS.intersection(decision['reasons']):
+            return {**decision, 'status': 'rejected'}
         return {**decision, 'status': 'review', 'reasons': [
             f'AI: {label}', *(['Search price is an advertised minimum'] if offer.get('review_only') else [])]}
     ours = attributes(catalog_name(product['name']))['brand']

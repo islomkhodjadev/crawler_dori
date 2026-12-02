@@ -125,3 +125,17 @@ def test_ai_named_listing_is_opened_for_nearby_pharmacy_prices(tmp_path, monkeyp
     assert row['estimate']['value'] == 450
     store.review(row['offers'][0]['id'], 'rejected')
     assert {o['match_status'] for o in store.report(run)['products'][0]['offers']} == {'rejected'}
+
+
+def test_unsure_verdict_does_not_keep_a_listing_from_another_manufacturer(tmp_path, monkeypatch):
+    from dori.matching import reviewable_match
+    product = {'name': 'Азитромицин 500 мг №3', 'manufacturer': 'Teva'}
+    unsure = {'label': 'unsure', 'confidence': .94, 'reason': 'форма не указана', 'model': 'fake'}
+    def status(name, maker, verdict=unsure):
+        return reviewable_match(product, {'site': 'arzon', 'name': name, 'manufacturer': maker, 'price': 10000.0,
+                                          'url': 'https://arzonapteka.uz/ru/products/x', 'review_only': True,
+                                          'ai': verdict})['status']
+    assert status('Азитромицин, 500 мг, таб. №3', 'Dentafill Plyus, ООО') == 'rejected'
+    assert status('Азитромицин, 500 мг, таб. №6', 'Teva') == 'rejected'
+    assert status('Азитромицин, 500 мг, таб. №3', 'Teva') == 'review'
+    assert status('Азитромицин, 500 мг, таб. №3', 'Тева', dict(unsure, label='exact')) == 'review'

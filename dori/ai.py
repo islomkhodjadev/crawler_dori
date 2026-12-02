@@ -103,7 +103,9 @@ JUDGE_PROMPT = (
     'A flavour, colour or needle gauge that our name does not state does not prevent exact. '
     'Use exact only when every attribute stated on both sides agrees, including the pack count and the manufacturer. '
     'A different count of tablets or capsules in the pack is other_pack, and a different manufacturer is other_maker, '
-    'even when everything else is identical. '
+    'even when everything else is identical. A clear difference outranks a gap: when the manufacturer or the pack '
+    'clearly differs, answer other_maker or other_pack even if another attribute is unknown; keep unsure for '
+    'listings where nothing stated contradicts ours. '
     'confidence is 0..1. reason: one short sentence in Russian naming the deciding attribute. Return one verdict per listing.')
 
 
