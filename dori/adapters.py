@@ -368,6 +368,9 @@ async def ai_listing_prices(product, shortlist, details, judge, open_listing, ho
         log.warning('collection stage=ai_judge skipped: %s', type(exc).__name__)
         shortlist = [c for c in shortlist if c.get('rule_review', True)]
     details = {**details, 'ai_judged': True}
+    from .ai import judge_failure_note
+    if (note := judge_failure_note()) and any(not c.get('ai') for c in shortlist):
+        details['warning'] = note
     # "Unsure" because the listing's own title is incomplete can be settled from its product page.
     labels = [(c.get('ai') or {}).get('label') for c in shortlist]
     if describe and 'exact' not in labels:

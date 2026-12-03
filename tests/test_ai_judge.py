@@ -139,3 +139,19 @@ def test_unsure_verdict_does_not_keep_a_listing_from_another_manufacturer(tmp_pa
     assert status('Азитромицин, 500 мг, таб. №6', 'Teva') == 'rejected'
     assert status('Азитромицин, 500 мг, таб. №3', 'Teva') == 'review'
     assert status('Азитромицин, 500 мг, таб. №3', 'Тева', dict(unsure, label='exact')) == 'review'
+
+
+def test_panel_is_told_when_the_ai_has_no_credits(monkeypatch):
+    import time
+    from dori.adapters import ai_listing_prices
+
+    async def judge(product, candidates):
+        return candidates                      # the AI answered nothing: candidates carry no verdict
+
+    monkeypatch.setattr(ai, '_judge_failure', {'code': 'credit_balance_exhausted', 'at': time.time()})
+    shortlist = [dict(card('Шприц инсулиновый 1мл №1'), review_only=True, rule_review=True)]
+    _, details = asyncio.run(ai_listing_prices(PRODUCT, shortlist, {'status': 'ok'}, judge, None, 'osonapteka.uz', ('/',)))
+    assert 'закончились средства' in details['warning']
+    monkeypatch.setattr(ai, '_judge_failure', {})
+    _, details = asyncio.run(ai_listing_prices(PRODUCT, shortlist, {'status': 'ok'}, judge, None, 'osonapteka.uz', ('/',)))
+    assert 'warning' not in details

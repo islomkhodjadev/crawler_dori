@@ -113,6 +113,19 @@ JUDGE_PROMPT = (
     'confidence is 0..1. reason: one short sentence in Russian naming the deciding attribute. Return one verdict per listing.')
 
 
+_judge_failure = {}
+
+
+def judge_failure_note():
+    """Why the AI judge is not answering, in words for the panel; None when its last call worked."""
+    import time
+    if not _judge_failure or time.time() - _judge_failure['at'] > 900:
+        return None
+    if _judge_failure['code'] in ('insufficient_quota', 'credit_balance_exhausted'):
+        return 'ИИ не работает: на счёте OpenAI закончились средства. Совпадения оценены только по правилам.'
+    return f"ИИ не ответил ({_judge_failure['code']}). Совпадения оценены только по правилам."
+
+
 async def judge_candidates(product, candidates):
     """One call per product: label each listing. Returns verdicts aligned with candidates, or None on failure."""
     key = os.getenv('OPENAI_API_KEY')
@@ -135,8 +148,16 @@ async def judge_candidates(product, candidates):
                       'response_format': {'type': 'json_schema', 'json_schema': {
                           'name': 'listing_verdicts', 'strict': True, 'schema': JUDGE_SCHEMA}}})
         if response.status_code != 200:
+            import time
             log.warning('collection stage=ai_response task=judge status=%s body=%s', response.status_code, clip(response.text, 300))
+            try:
+                error = response.json().get('error') or {}
+                code = str(error.get('code') or error.get('type') or response.status_code)
+            except ValueError:
+                code = str(response.status_code)
+            _judge_failure.update(code=re.sub(r'[^a-zA-Z0-9_]', '', code)[:60], at=time.time())
             return None
+        _judge_failure.clear()
         result = [None] * len(candidates)
         for verdict in _json.loads(response.json()['choices'][0]['message']['content'])['verdicts']:
             index = verdict.get('index')
