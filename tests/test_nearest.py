@@ -232,3 +232,35 @@ def test_queue_worker_prices_products_around_the_agents_branch(tmp_path, monkeyp
     assert {o['pharmacy_name']: (o['match_status'], o['location_status']) for o in row['offers']} == {
         'Рядом': ('accepted', 'nearby'), 'Далеко': ('accepted', 'outside')}
     assert row['estimate']['value'] == 22000.0
+
+
+def test_oson_search_data_fills_brand_manufacturer_and_substance():
+    from dori.adapters import add_oson_product_facts
+    cells = []
+
+    def add(value):
+        index = len(cells)
+        cells.append(None)
+        if isinstance(value, dict):
+            cells[index] = {key: add(item) for key, item in value.items()}
+        elif isinstance(value, list):
+            cells[index] = [add(item) for item in value]
+        else:
+            cells[index] = value
+        return index
+    add({'products': [{'slug': SLUG, 'productName': NAME, 'productFullName': NAME + ' (Berlin-Chemie/Menarini (Германия))',
+                       'brandName': 'Berlin-Chemie/Menarini (Германия)', 'manufacturerName': 'Berlin-Chemie AG (Германия)',
+                       'manufacturerCountryName': 'Германия', 'anatomicalTherapeuticChemicalCode': 'H03AA01',
+                       'anatomicalTherapeuticChemicalName': 'Левотироксин натрия', 'pharmacyCount': 2552,
+                       'minPrice': 4000, 'maxPrice': 35000, 'pieceUnitName': None}]})
+    html = f'<html><body><script type="application/json">{json.dumps(cells)}</script></body></html>'
+    card = {'site': 'oson', 'name': NAME, 'manufacturer': '', 'price': 4000.0, 'url': PAGE + '?region=ozbekiston-boylab'}
+    other = {'site': 'oson', 'name': 'Другое', 'manufacturer': '', 'price': 1.0, 'url': 'https://osonapteka.uz/pos-product/other'}
+    assert add_oson_product_facts([card, other], html) == 1
+    assert card['manufacturer'] == 'Berlin-Chemie/Menarini (Германия), Berlin-Chemie AG (Германия)'
+    assert card['substance'] == 'H03AA01 Левотироксин натрия' and card['pharmacy_count'] == 2552
+    assert other['manufacturer'] == ''
+    from dori.matching import match
+    ours = {'name': 'L-ТИРОКСИН 50 ТАБ 50МКГ №50', 'manufacturer': 'БЕРЛИН-ХЕМИ, ГЕРМАНИЯ'}
+    assert not any('manufacturer' in reason for reason in match(ours, card)['reasons'])
+    assert 'manufacturer differs' in match(dict(ours, manufacturer='ФАРМАК, УКРАИНА'), card)['reasons']

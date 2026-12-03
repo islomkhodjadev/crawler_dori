@@ -94,8 +94,9 @@ async def _fetch_oson_page(agent_bus, query):
     cards = parse_oson_cards(html, final_url)
     # Keep visible pharmacy links even when JSON-LD supplies instruction-page URLs.
     offers.extend(cards)
-    log.info('collection stage=search_parse site=oson query=%r html_chars=%d structured=%d cards=%d',
-             query, len(html), structured, len(cards))
+    facts = add_oson_product_facts(offers, html)
+    log.info('collection stage=search_parse site=oson query=%r html_chars=%d structured=%d cards=%d with_facts=%d',
+             query, len(html), structured, len(cards), facts)
     log_html_evidence('oson', 'search', html, cards)
     return offers, html, final_url
 
@@ -202,13 +203,13 @@ def nearest_spec(agent_bus, nearby):
             'radius_m': int(min(50000, max(1000, radius_km * 1000)))}
 
 
-def oson_offers_state(html):
-    """The pharmacy list a rendered Oson price page carries in its Nuxt payload, as plain JSON text."""
+def nuxt_objects(html, wanted):
+    """Plain objects from the Nuxt payload a rendered Oson page carries, for cells that `wanted` accepts."""
     script = BeautifulSoup(html, 'html.parser').find('script', {'type': 'application/json'})
     try:
         cells = json.loads(script.string)
     except (AttributeError, TypeError, ValueError):
-        return None
+        return []
 
     def revive(index, depth=0):
         # Payload cells refer to each other by index; a list starting with a string is a typed wrapper.
@@ -222,10 +223,47 @@ def oson_offers_state(html):
                 return revive(value[1], depth + 1) if len(value) > 1 else None
             return [revive(ref, depth + 1) for ref in value]
         return value
-    for index, cell in enumerate(cells):
-        if isinstance(cell, dict) and 'posList' in cell and 'ordering' in cell:
-            return json.dumps(revive(index), ensure_ascii=False)
-    return None
+    return [revive(index) for index, cell in enumerate(cells) if isinstance(cell, dict) and wanted(cell)]
+
+
+def oson_offers_state(html):
+    """The pharmacy list a rendered Oson price page carries, as plain JSON text."""
+    states = nuxt_objects(html, lambda cell: 'posList' in cell and 'ordering' in cell)
+    return json.dumps(states[0], ensure_ascii=False) if states else None
+
+
+def oson_search_products(html):
+    """What Oson's search page knows about each listed product beyond its card text, keyed by slug.
+
+    The page data names the brand owner and the manufacturer separately and gives the ATC substance,
+    which the card only hints at in a bracketed note.
+    """
+    found = {}
+    for item in nuxt_objects(html, lambda cell: 'productFullName' in cell and 'manufacturerName' in cell):
+        if item.get('slug'):
+            found[item['slug']] = item
+    return found
+
+
+def add_oson_product_facts(offers, html):
+    facts = oson_search_products(html)
+    matched = 0
+    for offer in offers:
+        slug = urlparse(offer.get('url') or '').path.rstrip('/').rsplit('/', 1)[-1]
+        item = facts.get(slug)
+        if not item:
+            continue
+        matched += 1
+        maker, brand = item.get('manufacturerName') or '', item.get('brandName') or ''
+        # Either name identifies the product's maker: Oson shows the brand owner first, the plant second.
+        offer['manufacturer'] = offer.get('manufacturer') or ', '.join(dict.fromkeys(n for n in (brand, maker) if n))
+        offer.update(site_id=offer.get('site_id') or slug, brand=brand, maker=maker,
+                     country=item.get('manufacturerCountryName') or '',
+                     substance=' '.join(filter(None, (item.get('anatomicalTherapeuticChemicalCode'),
+                                                      item.get('anatomicalTherapeuticChemicalName')))),
+                     unit=item.get('pieceUnitName') or '', pharmacy_count=item.get('pharmacyCount'),
+                     site_min_price=item.get('minPrice'), site_max_price=item.get('maxPrice'))
+    return matched
 
 
 def oson_page_lists_product(data, product_url):

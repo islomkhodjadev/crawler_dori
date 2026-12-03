@@ -99,6 +99,8 @@ JUDGE_PROMPT = (
     'N10=№10, ГР=г. A single leading digit in OUR name ("1 ШПРИЦ") is a shelf code, not part of the product. '
     'Manufacturers may be transliterated (КРКА=KRKA, ВОРЛД МЕДИЦИНА=World Medicine); legal forms and countries are not identity. '
     'When our manufacturer is empty or only a country it cannot contradict. A listing may carry its manufacturer inside its name in brackets. '
+    'A listing may also give "brand" (the brand owner) and "substance" (ATC code and active substance); our manufacturer '
+    'matches when it is either the brand owner or the manufacturer, and a different active substance means different. '
     'For devices and consumables size is identity (a 1 ml syringe is not a 10 ml syringe). '
     'A flavour, colour or needle gauge that our name does not state does not prevent exact. '
     'Use exact only when every attribute stated on both sides agrees, including the pack count and the manufacturer. '
@@ -117,7 +119,8 @@ async def judge_candidates(product, candidates):
     import json as _json
     model = os.getenv('OPENAI_MODEL', 'gpt-6-astra')
     payload = {'ours': {'name': product['name'], 'manufacturer': product.get('manufacturer') or ''},
-               'listings': [{'index': i, 'name': c['name'], 'manufacturer': c.get('manufacturer') or ''}
+               'listings': [{'index': i, 'name': c['name'], 'manufacturer': c.get('manufacturer') or '',
+                             **{key: c[key] for key in ('brand', 'substance') if c.get(key)}}
                             for i, c in enumerate(candidates)]}
     log.info('collection stage=ai_request task=judge model=%s product_id=%s listings=%d', model, product.get('id'), len(candidates))
     try:
