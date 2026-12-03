@@ -245,6 +245,29 @@ def oson_search_products(html):
     return found
 
 
+OSON_LABEL_SECTIONS = ('Состав и форма выпуска', 'Лекарственная форма', 'Состав')
+
+
+def oson_product_details(html, slug):
+    """What Oson's product page ("Подробнее") states about the pack, the form and the composition.
+
+    A title may leave these open ("Тироснаб таб. №50"); the instruction spells them out
+    ("25 - блистеры (2) - пачки картонные", "Левотироксин натрий 50 мкг").
+    """
+    from html import unescape
+    shown = oson_search_products(html)
+    if slug not in shown:
+        return None                                        # another product, or not a product page
+    sections = nuxt_objects(html, lambda cell: set(cell) == {'description', 'orderNumber', 'title'})
+    parts = []
+    for section in sorted(sections, key=lambda item: item.get('orderNumber') or 0):
+        if section.get('title') in OSON_LABEL_SECTIONS:
+            text = re.sub(r'\s+', ' ', unescape(re.sub(r'<[^>]+>', ' ', section.get('description') or ''))).strip()
+            if text:
+                parts.append(f"{section['title']}: {clip(text, 300)}")
+    return '; '.join(parts) or None
+
+
 def add_oson_product_facts(offers, html):
     facts = oson_search_products(html)
     matched = 0
@@ -326,7 +349,13 @@ def search_candidates_for_review(product, offers, url):
 OPEN_LABELS = ('exact',)
 
 
-async def ai_listing_prices(product, shortlist, details, judge, open_listing, host, paths):
+def listing_leaves_open(product, candidate):
+    """The listing's title omits a dose, form or pack count that our product states."""
+    from .matching import match
+    return any(reason.endswith(' missing in result') for reason in match(product, candidate)['reasons'])
+
+
+async def ai_listing_prices(product, shortlist, details, judge, open_listing, host, paths, describe=None):
     """Let the AI judge the shortlist, then open the listings it names as this item for per-pharmacy prices.
 
     A search card carries one advertised minimum and no pharmacy, so it cannot enter a nearby comparison.
@@ -339,6 +368,26 @@ async def ai_listing_prices(product, shortlist, details, judge, open_listing, ho
         log.warning('collection stage=ai_judge skipped: %s', type(exc).__name__)
         shortlist = [c for c in shortlist if c.get('rule_review', True)]
     details = {**details, 'ai_judged': True}
+    # "Unsure" because the listing's own title is incomplete can be settled from its product page.
+    labels = [(c.get('ai') or {}).get('label') for c in shortlist]
+    if describe and 'exact' not in labels:
+        asked = 0
+        for candidate in shortlist:
+            if asked >= int(os.getenv('AI_DESCRIBE_LISTINGS', '2') or 0):
+                break
+            if (candidate.get('ai') or {}).get('label') != 'unsure' or not listing_leaves_open(product, candidate):
+                continue
+            asked += 1
+            candidate['details'] = await describe(candidate)
+            log.info('collection stage=listing_details source=%s product_id=%s found=%s name=%r',
+                     host, product.get('id'), bool(candidate['details']), clip(candidate['name'], 90))
+            if not candidate['details']:
+                candidate.pop('details')
+        if any(c.get('details') for c in shortlist):
+            try:
+                shortlist = await judge(product, shortlist)
+            except Exception as exc:
+                log.warning('collection stage=ai_judge skipped: %s', type(exc).__name__)
     if not shortlist:
         return [], {**details, 'status': 'no_results', 'warning': 'Похожие товары не найдены'}
 
@@ -506,8 +555,17 @@ async def agent_search_oson(agent_bus, product, use_ai=None, judge=None, nearby=
     # Oson's price page lists the five cheapest pharmacies in the country and names no product in its
     # heading, so opening it yields nothing a branch can compare with until its "nearby" mode is driven.
     opener = listing_prices if nearest or os.getenv('OSON_OPEN_LISTINGS') == '1' else None
+
+    async def describe(listing):
+        """Open the listing's "Подробнее" page and read its instruction."""
+        slug = urlparse(listing['url']).path.rstrip('/').rsplit('/', 1)[-1]
+        if not slug:
+            return None
+        page = await agent_bus.fetch(f'https://osonapteka.uz/{slug}?tab=instructions', 'oson')
+        return oson_product_details((page or {}).get('html') or '', slug)
+
     return await ai_listing_prices(product, shortlist, details, judge, opener,
-                                   'osonapteka.uz', ('/pos-product/', *product_pages))
+                                   'osonapteka.uz', ('/pos-product/', *product_pages), describe=describe)
 
 
 def exact_product_listing(product, offers, host, paths):

@@ -264,3 +264,61 @@ def test_oson_search_data_fills_brand_manufacturer_and_substance():
     ours = {'name': 'L-ТИРОКСИН 50 ТАБ 50МКГ №50', 'manufacturer': 'БЕРЛИН-ХЕМИ, ГЕРМАНИЯ'}
     assert not any('manufacturer' in reason for reason in match(ours, card)['reasons'])
     assert 'manufacturer differs' in match(dict(ours, manufacturer='ФАРМАК, УКРАИНА'), card)['reasons']
+
+
+def payload_page(objects):
+    cells = []
+
+    def add(value):
+        index = len(cells)
+        cells.append(None)
+        if isinstance(value, dict):
+            cells[index] = {key: add(item) for key, item in value.items()}
+        elif isinstance(value, list):
+            cells[index] = [add(item) for item in value]
+        else:
+            cells[index] = value
+        return index
+    add(objects)
+    return f'<html><body><script type="application/json">{json.dumps(cells)}</script></body></html>'
+
+
+def test_incomplete_oson_title_is_settled_from_its_product_page(monkeypatch):
+    slug = 'tirosnab-tab-n50'
+    card = {'site': 'oson', 'name': 'Тироснаб таб. №50 (Biomed Industry (Узбекистан))', 'manufacturer': 'Biomed Industry',
+            'price': 15000.0, 'currency': 'UZS', 'url': f'https://osonapteka.uz/pos-product/{slug}?region=x',
+            'price_kind': 'advertised_minimum'}
+    product = {'id': 7, 'name': 'ТИРОСНАБ 100МКГ ТАБ №50', 'manufacturer': 'BIOMED INDUSTRY, УЗБЕКИСТАН'}
+    product_page = payload_page({'product': {'slug': slug, 'productName': 'Тироснаб таб. №50', 'manufacturerName': 'BioMed Industry',
+                                             'productFullName': 'Тироснаб таб. №50 (Biomed Industry)'},
+                                 'instruction': [{'title': 'Состав', 'orderNumber': 3, 'description': '<p>Йод 100 мкг</p>'},
+                                                 {'title': 'Передозировка', 'orderNumber': 9, 'description': 'не важно'},
+                                                 {'title': 'Состав и форма выпуска', 'orderNumber': 1, 'description': '25 - блистеры (2)'}]})
+    seen = []
+
+    async def search(*args):
+        return [dict(card)], '<html></html>', 'https://osonapteka.uz/search'
+
+    async def judge(product, candidates):
+        for c in candidates:
+            seen.append(c.get('details'))
+            label = 'exact' if c.get('details') else 'unsure'
+            c['ai'] = {'label': label, 'confidence': .95, 'reason': 'тест', 'model': 'fake'}
+        return candidates
+
+    class Oson(Agent):
+        async def fetch(self, url, site):
+            self.asked.append(url)
+            return {'html': product_page, 'url': url}
+
+        async def fetch_oson_pharmacies(self, url, regions, nearest=None):
+            return {'url': url, 'html': rendered(store(slug=slug))}
+
+    agent = Oson()
+    monkeypatch.setattr('dori.adapters._fetch_oson_page', search)
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    offers, details = asyncio.run(agent_search_oson(agent, product, use_ai=False, judge=judge,
+                                                    nearby=((41.322628, 69.277426), 3.0)))
+    assert agent.asked == [f'https://osonapteka.uz/{slug}?tab=instructions']
+    assert seen == [None, 'Состав и форма выпуска: 25 - блистеры (2); Состав: Йод 100 мкг']
+    assert [o['site_distance_km'] for o in offers] == [0.85, 7.4] and offers[0]['ai']['label'] == 'exact'

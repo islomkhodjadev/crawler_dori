@@ -101,6 +101,8 @@ JUDGE_PROMPT = (
     'When our manufacturer is empty or only a country it cannot contradict. A listing may carry its manufacturer inside its name in brackets. '
     'A listing may also give "brand" (the brand owner) and "substance" (ATC code and active substance); our manufacturer '
     'matches when it is either the brand owner or the manufacturer, and a different active substance means different. '
+    'A listing may also give "details": text from its instruction leaflet. Use it for what the title leaves open: '
+    '"25 - блистеры (2)" is two blisters of 25, a pack of 50; "Состав" gives the dose per unit. '
     'For devices and consumables size is identity (a 1 ml syringe is not a 10 ml syringe). '
     'A flavour, colour or needle gauge that our name does not state does not prevent exact. '
     'Use exact only when every attribute stated on both sides agrees, including the pack count and the manufacturer. '
@@ -120,7 +122,7 @@ async def judge_candidates(product, candidates):
     model = os.getenv('OPENAI_MODEL', 'gpt-6-astra')
     payload = {'ours': {'name': product['name'], 'manufacturer': product.get('manufacturer') or ''},
                'listings': [{'index': i, 'name': c['name'], 'manufacturer': c.get('manufacturer') or '',
-                             **{key: c[key] for key in ('brand', 'substance') if c.get(key)}}
+                             **{key: c[key] for key in ('brand', 'substance', 'details') if c.get(key)}}
                             for i, c in enumerate(candidates)]}
     log.info('collection stage=ai_request task=judge model=%s product_id=%s listings=%d', model, product.get('id'), len(candidates))
     try:
@@ -158,7 +160,7 @@ async def judge_offers(store, product, offers):
         return offers
     def pair(offer):
         return '\x1f'.join((catalog_name(product['name']), product.get('manufacturer') or '',
-                            offer['name'], offer.get('manufacturer') or '')).casefold()
+                            offer['name'], offer.get('manufacturer') or '', offer.get('details') or '')).casefold()
     known = store.ai_verdicts([pair(o) for o in pending])
     fresh = list({pair(o): o for o in pending if pair(o) not in known}.values())
     if fresh and os.getenv('OPENAI_API_KEY'):
